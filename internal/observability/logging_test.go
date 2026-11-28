@@ -67,16 +67,37 @@ func TestLoggerRedactsSensitiveAttributes(t *testing.T) {
 	}
 	logger.LogEvent(context.Background(), Event{
 		Level: slog.LevelError, Message: "request failed",
-		Attrs: []any{"token", "secret-token", "error", "request failed token=inline-token token=second-token password=inline-password authorization: Bearer abc123"},
+		Attrs: []any{"token", "secret-token", "error", `request failed token=inline-token token=second-token password=inline-password authorization: Bearer abc123 {"token":"json-token","authToken":"json-auth"}`},
 	})
 	text := output.String()
-	for _, value := range []string{"secret-token", "inline-token", "second-token", "inline-password", "Bearer abc123"} {
+	for _, value := range []string{"secret-token", "inline-token", "second-token", "inline-password", "Bearer abc123", "json-token", "json-auth"} {
 		if strings.Contains(text, value) {
 			t.Fatalf("sensitive value was logged: %s", text)
 		}
 	}
 	if !strings.Contains(text, "[REDACTED]") {
 		t.Fatalf("redaction marker missing: %s", text)
+	}
+}
+
+func TestLoggerRedactsSlogAttrsAndGroups(t *testing.T) {
+	var output bytes.Buffer
+	logger, err := New(LoggingConfig{Level: "debug", Component: "agent", Node: "node-a", Writer: &output})
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger.LogEvent(context.Background(), Event{
+		Level: slog.LevelError, Message: "request failed",
+		Attrs: []any{
+			slog.String("token", "attr-token"),
+			slog.Group("credentials", slog.String("authToken", "group-token")),
+		},
+	})
+	text := output.String()
+	for _, value := range []string{"attr-token", "group-token"} {
+		if strings.Contains(text, value) {
+			t.Fatalf("sensitive slog attribute was logged: %s", text)
+		}
 	}
 }
 

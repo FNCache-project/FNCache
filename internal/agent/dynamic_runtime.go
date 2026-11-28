@@ -201,10 +201,8 @@ func (r *DynamicRuntime) Run(ctx context.Context) (runErr error) {
 			attrs = append(attrs, "error", runErr.Error())
 		}
 		event := observability.Event{Level: level, Message: message, RateLimitKey: "runtime:" + reason, Attrs: attrs}
-		if dispatcher := r.queueHealthEvents(context.Background(), []observability.Event{event}); dispatcher == nil {
+		if !r.queueHealthEvents(context.Background(), []observability.Event{event}) {
 			logEvent(context.Background(), r.logger, event)
-		} else {
-			dispatcher.flush()
 		}
 	}()
 	if !r.config.Features.Enabled {
@@ -696,7 +694,7 @@ func (r *DynamicRuntime) initializeDatapath(ctx context.Context) error {
 		_ = components.Close()
 		return err
 	}
-	generationTransaction, err := controlplane.NewGenerationTransaction(components.control, observer, components.publisher)
+	generationTransaction, err := controlplane.NewGenerationTransaction(components.control, observer, components.publisher, r.recordCommittedGeneration)
 	if err != nil {
 		_ = components.Close()
 		return err

@@ -121,6 +121,34 @@ func TestStatusLogsHealthFailureAndRecovery(t *testing.T) {
 	}
 }
 
+func TestHealthFailureUsesLastKnownGeneration(t *testing.T) {
+	conditions := func(apiHealthy bool) map[observability.ConditionType]bool {
+		return map[observability.ConditionType]bool{
+			observability.DatapathReady:  false,
+			observability.KubeAPIHealthy: apiHealthy,
+			observability.HeartbeatFresh: false,
+		}
+	}
+	previous := observability.Snapshot{State: reconcile.AgentReady, Conditions: conditions(true)}
+	current := observability.Snapshot{State: reconcile.AgentReady, Conditions: conditions(false)}
+	events := healthTransitionEvents(previous, current, 42)
+	if len(events) != 1 {
+		t.Fatalf("health events = %#v", events)
+	}
+	if !containsAttr(events[0].Attrs, "generation", uint64(42)) {
+		t.Fatalf("health event omitted last known generation: %#v", events[0])
+	}
+}
+
+func containsAttr(attrs []any, key string, want any) bool {
+	for index := 0; index+1 < len(attrs); index += 2 {
+		if attrs[index] == key && attrs[index+1] == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestObservabilityRequestsDoNotRefreshRuntimeState(t *testing.T) {
 	client := fake.NewSimpleClientset()
 	runtime, err := newDynamicRuntimeWithFactory(dynamicTestConfig(), client, func(context.Context, datapathComponentConfig) (*datapathComponents, error) {

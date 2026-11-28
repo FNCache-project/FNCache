@@ -65,15 +65,13 @@ func (r *DynamicRuntime) Status(ctx context.Context) observability.Snapshot {
 	}
 	var events []observability.Event
 	if r.hasStatus {
-		events = healthTransitionEvents(r.lastStatus, snapshot)
+		events = healthTransitionEvents(r.lastStatus, snapshot, r.lastKnownGeneration())
 	}
 	r.lastStatus = snapshot
 	r.hasStatus = true
-	dispatcher := r.queueHealthEvents(ctx, events)
+	queued := r.queueHealthEvents(ctx, events)
 	r.statusPublishMu.Unlock()
-	if dispatcher != nil {
-		dispatcher.flush()
-	} else {
+	if !queued {
 		for _, event := range events {
 			logEvent(ctx, r.logger, event)
 		}
@@ -137,6 +135,16 @@ func (r *DynamicRuntime) setDatapathStatus(ready bool, generation uint64) {
 		r.lastDatapathGeneration = generation
 	}
 	r.datapathReason = ""
+	r.statusMu.Unlock()
+}
+
+func (r *DynamicRuntime) recordCommittedGeneration(generation uint64) {
+	if r == nil || generation == 0 {
+		return
+	}
+	r.statusMu.Lock()
+	r.datapathGeneration = generation
+	r.lastDatapathGeneration = generation
 	r.statusMu.Unlock()
 }
 

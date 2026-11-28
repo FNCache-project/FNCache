@@ -82,17 +82,23 @@ func (w *Worker) Run(ctx context.Context) {
 			err = w.handler(ctx, key)
 		}
 		duration := time.Since(started)
+		finishGeneration := generation
+		if w.generation != nil {
+			if current := w.generation(); current != 0 {
+				finishGeneration = current
+			}
+		}
 		decision := retryResult{}
 		if err != nil {
 			decision = retryDecision(err)
 		}
 		if err == nil {
-			w.logger.LogEvent(ctx, reconcileSucceededEvent(key, generation, attempt, duration))
+			w.logger.LogEvent(ctx, reconcileSucceededEvent(key, finishGeneration, attempt, duration))
 		} else if ctx.Err() == nil {
-			w.logger.LogEvent(ctx, reconcileFailureEvent(key, err, generation, attempt, duration))
+			w.logger.LogEvent(ctx, reconcileFailureEvent(key, err, finishGeneration, attempt, duration))
 			if decision.retry {
 				delay := decision.after
-				w.logger.LogEvent(ctx, retryScheduledEvent(key, err, generation, attempt, duration, delay))
+				w.logger.LogEvent(ctx, retryScheduledEvent(key, err, finishGeneration, attempt, duration, delay))
 			}
 		}
 		switch {

@@ -40,20 +40,25 @@ type healthEventBatch struct {
 }
 
 const (
-	healthEventQueueLimit = 64
+	healthEventQueueLimit   = 64
+	healthEventDrainTimeout = 500 * time.Millisecond
 )
 
 type healthEventDispatcher struct {
 	logger  observability.EventLogger
 	mu      sync.Mutex
-	flushMu sync.Mutex
+	cond    *sync.Cond
 	queue   []healthEventBatch
 	dropped uint64
 	closed  bool
+	done    chan struct{}
 }
 
 func newHealthEventDispatcher(logger observability.EventLogger) *healthEventDispatcher {
-	return &healthEventDispatcher{logger: logger}
+	dispatcher := &healthEventDispatcher{logger: logger, done: make(chan struct{})}
+	dispatcher.cond = sync.NewCond(&dispatcher.mu)
+	go dispatcher.run()
+	return dispatcher
 }
 
 func (d *healthEventDispatcher) enqueue(ctx context.Context, events []observability.Event) bool {
@@ -76,6 +81,7 @@ func (d *healthEventDispatcher) enqueue(ctx context.Context, events []observabil
 	queuedEvents := append([]observability.Event(nil), events...)
 	d.queue = append(d.queue, healthEventBatch{ctx: ctx, events: queuedEvents, suppressed: d.dropped})
 	d.dropped = 0
+	d.cond.Signal()
 	return true
 }
 
@@ -86,15 +92,14 @@ func healthEventsSuppressedEvent(count uint64) observability.Event {
 	}
 }
 
-func (d *healthEventDispatcher) flush() {
-	if d == nil {
-		return
-	}
-	d.flushMu.Lock()
-	defer d.flushMu.Unlock()
+func (d *healthEventDispatcher) run() {
+	defer close(d.done)
 	for {
 		d.mu.Lock()
-		if len(d.queue) == 0 {
+		for len(d.queue) == 0 && !d.closed {
+			d.cond.Wait()
+		}
+		if len(d.queue) == 0 && d.closed {
 			d.mu.Unlock()
 			return
 		}
@@ -115,14 +120,16 @@ func (d *healthEventDispatcher) close() {
 	if d == nil {
 		return
 	}
-	// Status and runtime-final events flush while the runtime is still live.
-	// Discard only residual events racing shutdown so close never waits on the
-	// log sink or leaves a dispatcher goroutine behind.
 	d.mu.Lock()
 	d.closed = true
-	d.queue = nil
-	d.dropped = 0
+	d.cond.Broadcast()
 	d.mu.Unlock()
+	timer := time.NewTimer(healthEventDrainTimeout)
+	defer timer.Stop()
+	select {
+	case <-d.done:
+	case <-timer.C:
+	}
 }
 
 func (r *DynamicRuntime) startHealthEventDispatcher() {
@@ -149,20 +156,17 @@ func (r *DynamicRuntime) stopHealthEventDispatcher() {
 	}
 }
 
-func (r *DynamicRuntime) queueHealthEvents(ctx context.Context, events []observability.Event) *healthEventDispatcher {
+func (r *DynamicRuntime) queueHealthEvents(ctx context.Context, events []observability.Event) bool {
 	if r == nil || len(events) == 0 {
-		return nil
+		return false
 	}
 	r.healthEventMu.RLock()
 	dispatcher := r.healthEvents
 	r.healthEventMu.RUnlock()
 	if dispatcher == nil {
-		return nil
+		return false
 	}
-	if !dispatcher.enqueue(ctx, events) {
-		return nil
-	}
-	return dispatcher
+	return dispatcher.enqueue(ctx, events)
 }
 
 func (r *DynamicRuntime) transition(ctx context.Context, to reconcile.AgentState) error {
@@ -285,7 +289,7 @@ func errorFields(err error, fallbackReason string) (class, reason string) {
 	return class, reason
 }
 
-func healthTransitionEvents(previous, current observability.Snapshot) []observability.Event {
+func healthTransitionEvents(previous, current observability.Snapshot, lastKnownGeneration uint64) []observability.Event {
 	if current.State == reconcile.AgentDisabled || current.State == reconcile.AgentStopping {
 		return nil
 	}
@@ -310,8 +314,11 @@ func healthTransitionEvents(previous, current observability.Snapshot) []observab
 		}
 		attrs := []any{"kind", "Health", "reason", reason, "class", "Health", "condition", string(condition)}
 		generation := current.Generation
-		if !healthy && generation == 0 {
+		if generation == 0 {
 			generation = previous.Generation
+		}
+		if generation == 0 {
+			generation = lastKnownGeneration
 		}
 		if generation != 0 {
 			attrs = append(attrs, "generation", generation)

@@ -21,16 +21,24 @@ type GenerationMutator func(context.Context, reconcile.DesiredState, reconcile.A
 type GenerationPublishGate func(context.Context, reconcile.DesiredState, reconcile.ActualState, func() error) error
 
 type GenerationTransaction struct {
-	control fastPathDisabler
-	scanner GenerationScanner
-	publish *Publisher
+	control  fastPathDisabler
+	scanner  GenerationScanner
+	publish  *Publisher
+	onCommit func(uint64)
 }
 
-func NewGenerationTransaction(control fastPathDisabler, scanner GenerationScanner, publisher *Publisher) (*GenerationTransaction, error) {
+func NewGenerationTransaction(control fastPathDisabler, scanner GenerationScanner, publisher *Publisher, observers ...func(uint64)) (*GenerationTransaction, error) {
 	if control == nil || scanner == nil || publisher == nil {
 		return nil, fmt.Errorf("generation transaction dependencies are required")
 	}
-	return &GenerationTransaction{control: control, scanner: scanner, publish: publisher}, nil
+	if len(observers) > 1 {
+		return nil, fmt.Errorf("generation transaction accepts at most one commit observer")
+	}
+	var onCommit func(uint64)
+	if len(observers) == 1 {
+		onCommit = observers[0]
+	}
+	return &GenerationTransaction{control: control, scanner: scanner, publish: publisher, onCommit: onCommit}, nil
 }
 
 // Execute disables the fast path, mutates and verifies the generation, then
@@ -74,7 +82,15 @@ func (t *GenerationTransaction) Execute(ctx context.Context, desired reconcile.D
 	if err := t.publish.VerifyState(desired, after); err != nil {
 		return fmt.Errorf("verify generation %d: %w", desired.Generation, err)
 	}
-	publish := func() error { return t.publish.CommitAndPublish(ctx, desired, after) }
+	publish := func() error {
+		if err := t.publish.CommitAndPublish(ctx, desired, after); err != nil {
+			return err
+		}
+		if t.onCommit != nil {
+			t.onCommit(desired.Generation)
+		}
+		return nil
+	}
 	if len(gates) > 1 {
 		return fmt.Errorf("generation transaction accepts at most one publication gate")
 	}

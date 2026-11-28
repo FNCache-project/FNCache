@@ -105,8 +105,11 @@ func (c *Coordinator) FullReconcile(ctx context.Context) (result ReconcileResult
 		return c.fail(result, err, false)
 	}
 	desired, err := c.discover(ctx, &result)
-	generation = desired.Generation
-	c.generation = desired.Generation
+	generation = c.generation
+	if err == nil && desired.Generation != 0 {
+		generation = desired.Generation
+		c.generation = desired.Generation
+	}
 	if err != nil {
 		return c.fail(result, err, true)
 	}

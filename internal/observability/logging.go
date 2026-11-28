@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -157,6 +158,7 @@ func DurationMillis(value time.Duration) float64 {
 var sensitiveAttrNames = map[string]struct{}{
 	"apikey":        {},
 	"authorization": {},
+	"authtoken":     {},
 	"clientsecret":  {},
 	"credential":    {},
 	"password":      {},
@@ -171,6 +173,11 @@ func sanitizeAttrs(attrs []any) []any {
 	}
 	result := make([]any, 0, len(attrs))
 	for index := 0; index < len(attrs); {
+		if attr, ok := attrs[index].(slog.Attr); ok {
+			result = append(result, sanitizeAttr(attr))
+			index++
+			continue
+		}
 		if key, ok := attrs[index].(string); ok && index+1 < len(attrs) {
 			value := attrs[index+1]
 			switch {
@@ -187,6 +194,28 @@ func sanitizeAttrs(attrs []any) []any {
 		index++
 	}
 	return result
+}
+
+func sanitizeAttr(attr slog.Attr) slog.Attr {
+	attr.Value = sanitizeValue(attr.Key, attr.Value)
+	return attr
+}
+
+func sanitizeValue(key string, value slog.Value) slog.Value {
+	if isSensitiveAttrName(key) {
+		return slog.StringValue("[REDACTED]")
+	}
+	if value.Kind() == slog.KindGroup {
+		group := value.Group()
+		for index := range group {
+			group[index] = sanitizeAttr(group[index])
+		}
+		return slog.GroupValue(group...)
+	}
+	if normalizeAttrName(key) == "error" {
+		return slog.StringValue(redactText(fmt.Sprint(value.Any())))
+	}
+	return value
 }
 
 func isSensitiveAttrName(name string) bool {
@@ -244,7 +273,27 @@ func redactText(value string) string {
 			searchFrom = valueStart + len("[REDACTED]")
 		}
 	}
-	return value
+	return redactStructuredFields(value)
+}
+
+var structuredSecretPattern = regexp.MustCompile(`(?i)(?:(?:"(?:api[-_]?key|authorization|auth[-_]?token|client[-_]?secret|credential|password|private[-_]?key|secret|token)"|'(?:api[-_]?key|authorization|auth[-_]?token|client[-_]?secret|credential|password|private[-_]?key|secret|token)'|(?:api[-_]?key|authorization|auth[-_]?token|client[-_]?secret|credential|password|private[-_]?key|secret|token))\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^,\s;}]+)`)
+
+func redactStructuredFields(value string) string {
+	return structuredSecretPattern.ReplaceAllStringFunc(value, func(match string) string {
+		separator := strings.IndexAny(match, ":=")
+		if separator < 0 {
+			return match
+		}
+		prefix := match[:separator+1]
+		rest := match[separator+1:]
+		leading := len(rest) - len(strings.TrimLeft(rest, " \t"))
+		spacing := rest[:leading]
+		valuePart := rest[leading:]
+		if len(valuePart) >= 2 && ((valuePart[0] == '"' && valuePart[len(valuePart)-1] == '"') || (valuePart[0] == '\'' && valuePart[len(valuePart)-1] == '\'')) {
+			return prefix + spacing + string(valuePart[0]) + "[REDACTED]" + string(valuePart[len(valuePart)-1])
+		}
+		return prefix + spacing + "[REDACTED]"
+	})
 }
 
 type RateLimiter struct {

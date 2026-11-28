@@ -97,6 +97,37 @@ func TestCoordinatorEmitsCorrelationEvents(t *testing.T) {
 	}
 }
 
+func TestCoordinatorRetainsLastGenerationOnDiscoverFailure(t *testing.T) {
+	backend := &fakeBackend{desired: DesiredState{Generation: 42, Enabled: true}}
+	var events []ReconcileEvent
+	coordinator, err := NewCoordinator(backend, func(_ context.Context, event ReconcileEvent) {
+		events = append(events, event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := coordinator.FullReconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	backend.desired = DesiredState{}
+	backend.failStep = "discover"
+	if _, err := coordinator.FullReconcile(context.Background()); err == nil {
+		t.Fatal("expected discovery failure")
+	}
+	found := false
+	for _, event := range events {
+		if event.Message == "reconcile failed" {
+			found = true
+			if event.Generation != 42 {
+				t.Fatalf("failure event lost last generation: %+v", event)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("reconcile failure event was not emitted: %+v", events)
+	}
+}
+
 func TestCoordinatorTreatsDisabledDesiredStateAsSafeTerminalState(t *testing.T) {
 	backend := &fakeBackend{desired: DesiredState{Generation: 43}}
 	coordinator, err := NewCoordinator(backend)

@@ -154,9 +154,12 @@ func TestWorkerLogsGenerationAttemptAndDuration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	var generation atomic.Uint64
+	generation.Store(41)
 	worker, err := NewWorkerWithBarrierAndLoggerAndGeneration(q, func(context.Context, reconcile.ReconcileKey) error {
+		generation.Store(42)
 		return reconcile.NewClassifiedError(reconcile.ErrorUnsupported, "CAPABILITY_UNSUPPORTED", 0, errors.New("unsupported"))
-	}, nil, logger, func() uint64 { return 42 })
+	}, nil, logger, generation.Load)
 	if err != nil {
 		t.Fatal(err)
 	}
