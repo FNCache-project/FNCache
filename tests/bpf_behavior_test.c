@@ -56,6 +56,7 @@ struct ingress_race_arg {
     size_t pair_count;
     atomic_int *start;
     int mode;
+    int redirects;
     int error;
 };
 
@@ -646,6 +647,7 @@ static void *ingress_race_run(void *arg) {
             if (ret != TC_ACT_OK) a->error = 1;
         } else if (a->mode == INGRESS_RACE_RESTORE_READER) {
             if (ret == TC_ACT_REDIRECT) {
+                a->redirects++;
                 if (!ingress_mac_pair_matches(output, a->pairs, a->pair_count)) {
                     a->error = 1;
                 }
@@ -730,6 +732,14 @@ static int ingress_cache_race(const char *path) {
     for (int i = 0; i < THREADS; i++) pthread_join(threads[i], NULL);
 
     for (int i = 0; i < THREADS; i++) failed |= args[i].error;
+    int restore_redirects = 0;
+    for (int i = WRITERS; i < THREADS; i++) {
+        if (args[i].mode == INGRESS_RACE_RESTORE_READER) {
+            restore_redirects += args[i].redirects;
+        }
+    }
+    failed |= check(restore_redirects > 0,
+                    "restore reader reached the redirect path");
     struct oncache_ingress_v1 final = {};
     uint8_t final_mac[2 * ETH_ALEN];
     uint32_t local = IP_A;
@@ -737,8 +747,7 @@ static int ingress_cache_race(const char *path) {
     memcpy(final_mac, final.dst_mac, ETH_ALEN);
     memcpy(final_mac + ETH_ALEN, final.src_mac, ETH_ALEN);
     failed |= check(final.ifindex == IF_OUT &&
-                    ingress_mac_pair_matches(final_mac, pairs,
-                                             sizeof(pairs) / sizeof(pairs[0])),
+                    ingress_mac_pair_matches(final_mac, pairs + 1, WRITERS),
                     "ingress cache remains a complete value under concurrency");
     close_env(&e);
     return failed;

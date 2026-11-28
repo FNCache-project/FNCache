@@ -161,7 +161,11 @@ int tc_masq(struct __sk_buff *ctx) {
 
     // Check for restore cache
     struct oncache_ingress_v1* ingressinfo_ = bpf_map_lookup_elem(&ingress_cache, &iphdr->saddr);
-    if (!ingressinfo_ || oncache_mac_is_zero(ingressinfo_->src_mac)) {
+    struct oncache_policy_lock_v1 *ingress_lock = oncache_policy_lock_lookup();
+    struct oncache_ingress_v1 ingress_snapshot = {};
+    if (oncache_ingress_snapshot(ingressinfo_, ingress_lock,
+                                 &ingress_snapshot) ||
+        oncache_mac_is_zero(ingress_snapshot.src_mac)) {
         oncache_stat_inc(ONCACHE_STAT_MASQ_INGRESS_NOT_READY);
         goto out;
     }
@@ -257,7 +261,11 @@ int tc_restore(struct __sk_buff *ctx) {
     }
     struct oncache_ingress_v1 *ingressinfo_ =
         bpf_map_lookup_elem(&ingress_cache, &inner_iph->daddr);
-    if (!ingressinfo_ || oncache_mac_is_zero(ingressinfo_->src_mac)) {
+    struct oncache_policy_lock_v1 *ingress_lock = oncache_policy_lock_lookup();
+    struct oncache_ingress_v1 ingress_snapshot = {};
+    if (oncache_ingress_snapshot(ingressinfo_, ingress_lock,
+                                 &ingress_snapshot) ||
+        oncache_mac_is_zero(ingress_snapshot.src_mac)) {
         oncache_stat_inc(ONCACHE_STAT_RESTORE_POD_NOT_READY);
         goto out;
     }
@@ -272,7 +280,8 @@ int tc_restore(struct __sk_buff *ctx) {
     }
 #endif
     ///////////////////////// Restore the Packet /////////////////////////
-    if (!oncache_redirect_target_valid(ingressinfo_->ifindex, (__u32)ctx->ifindex)) {
+    if (!oncache_redirect_target_valid(ingress_snapshot.ifindex,
+                                      (__u32)ctx->ifindex)) {
         goto out;
     }
 
@@ -288,12 +297,12 @@ int tc_restore(struct __sk_buff *ctx) {
         goto out;
     }
     // Change MAC to masqed MAC
-    if (bpf_skb_store_bytes(ctx, 0, ingressinfo_->dst_mac, ETH_ALEN, 0) < 0 ||
-        bpf_skb_store_bytes(ctx, ETH_ALEN, ingressinfo_->src_mac, ETH_ALEN, 0) < 0) {
+    if (bpf_skb_store_bytes(ctx, 0, ingress_snapshot.dst_mac, ETH_ALEN, 0) < 0 ||
+        bpf_skb_store_bytes(ctx, ETH_ALEN, ingress_snapshot.src_mac, ETH_ALEN, 0) < 0) {
         action = TC_ACT_SHOT;
         goto out;
     }
-    action = bpf_redirect(ingressinfo_->ifindex, 0);
+    action = bpf_redirect(ingress_snapshot.ifindex, 0);
     if (action != TC_ACT_REDIRECT) action = TC_ACT_SHOT;
 out:
     return action;
@@ -321,23 +330,20 @@ int tc_init_in(struct __sk_buff *ctx) {
         !bpf_map_lookup_elem(&egressip_cache, &iphdr->saddr)) goto out;
     ///////////////////////// Header/ifindex Learning ////////////////////
     struct oncache_ingress_v1* ingressinfo_ = bpf_map_lookup_elem(&ingress_cache, &iphdr->daddr);
+    struct oncache_policy_lock_v1 *ingress_lock = oncache_policy_lock_lookup();
     if (!ingressinfo_) {
         oncache_stat_inc(ONCACHE_STAT_INIT_IN_ENDPOINT_MISS);
         goto out;
-    } else {
-        struct oncache_ingress_v1 learned = {
-            .ifindex = ingressinfo_->ifindex,
-        };
-        __builtin_memcpy(learned.dst_mac, eth->h_dest, ETH_ALEN);
-        __builtin_memcpy(learned.src_mac, eth->h_source, ETH_ALEN);
-        if (maccmp(ingressinfo_->dst_mac, learned.dst_mac, ETH_ALEN) ||
-            maccmp(ingressinfo_->src_mac, learned.src_mac, ETH_ALEN)) {
-            if (bpf_map_update_elem(&ingress_cache, &iphdr->daddr,
-                                    &learned, BPF_EXIST)) {
-                goto out;
-            }
-        }
     }
+    if (!ingress_lock) goto out;
+    // Serialize MAC learning with masq/restore snapshots.
+    bpf_spin_lock(&ingress_lock->lock);
+    if (maccmp(ingressinfo_->dst_mac, eth->h_dest, ETH_ALEN) ||
+        maccmp(ingressinfo_->src_mac, eth->h_source, ETH_ALEN)) {
+        __builtin_memcpy(ingressinfo_->dst_mac, eth->h_dest, ETH_ALEN);
+        __builtin_memcpy(ingressinfo_->src_mac, eth->h_source, ETH_ALEN);
+    }
+    bpf_spin_unlock(&ingress_lock->lock);
 
 #ifdef ENABLENP
     ///////////////////////// Policy Learning /////////////////////////
