@@ -730,7 +730,7 @@ func (r *DynamicRuntime) initializeDatapath(ctx context.Context) error {
 		return err
 	}
 	worker, err := queue.NewWorkerWithBarrierAndLoggerAndGeneration(
-		r.queue, router.Handle, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.currentGeneration,
+		r.queue, router.Handle, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration,
 	)
 	if err != nil {
 		_ = components.Close()

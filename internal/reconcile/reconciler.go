@@ -81,7 +81,7 @@ func (c *Coordinator) FullReconcile(ctx context.Context) (result ReconcileResult
 	attempt := c.attempt
 	started := time.Now()
 	c.emit(ctx, ReconcileEvent{Message: "reconcile started", Kind: ReconcileGlobal, Reason: "RECONCILE_STARTED", Class: "Started", Attempt: attempt})
-	generation := uint64(0)
+	generation := c.generation
 	defer func() {
 		event := ReconcileEvent{Kind: ReconcileGlobal, Generation: generation, Attempt: attempt, Duration: time.Since(started)}
 		if err == nil {

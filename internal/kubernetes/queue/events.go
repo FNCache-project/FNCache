@@ -40,7 +40,10 @@ func reconcileFailureEvent(key reconcile.ReconcileKey, err error, generation uin
 func retryScheduledEvent(key reconcile.ReconcileKey, err error, generation uint64, attempt int, duration, delay time.Duration) observability.Event {
 	class, reason := reconcile.ClassifyError(err, key.Reason)
 	attrs := reconcileAttrs(key, generation, attempt, duration)
-	attrs = append(attrs, "reason", reason, "class", string(class), "delay", delay.String())
+	attrs = append(attrs, "reason", reason, "class", string(class))
+	if delay > 0 {
+		attrs = append(attrs, "delay", delay.String())
+	}
 	return observability.Event{
 		Level: slog.LevelWarn, Message: "retry scheduled",
 		RateLimitKey: strings.Join([]string{"retry", string(class), reason}, ":"), Attrs: attrs,

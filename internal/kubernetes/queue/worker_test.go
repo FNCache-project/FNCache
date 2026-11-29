@@ -245,6 +245,9 @@ func TestWorkerLogsRetryAttemptAndRecovery(t *testing.T) {
 	if retry["attempt"] != float64(1) || completed["attempt"] != float64(2) || completed["generation"] != float64(9) {
 		t.Fatalf("retry correlation fields missing: retry=%#v completed=%#v", retry, completed)
 	}
+	if _, ok := retry["delay"]; ok {
+		t.Fatalf("retry event reported an uncomputed delay: %#v", retry)
+	}
 }
 
 func TestNewWorkerWithBarrierAndLoggerReplacesTypedNilLogger(t *testing.T) {
