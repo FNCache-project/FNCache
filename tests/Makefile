@@ -110,6 +110,19 @@ helm-test:
 		--set metrics.port=1 >/dev/null 2>&1; then \
 		echo "expected raw IPv6 listen address without a port to fail Helm rendering"; \
 		exit 1; \
+	fi; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set rbac.create=false >/dev/null 2>&1; then \
+		echo "expected rbac.create=false without rbac.serviceAccountName to fail Helm rendering"; \
+		exit 1; \
+	fi; \
+	"$(HELM)" template oncache "$(CHART_DIR)" \
+		--set rbac.create=false \
+		--set rbac.serviceAccountName=external-oncache >"$$rendered"; \
+	grep -Fq 'serviceAccountName: external-oncache' "$$rendered"; \
+	if grep -Fxq 'kind: ServiceAccount' "$$rendered"; then \
+		echo "expected external ServiceAccount mode not to render a ServiceAccount"; \
+		exit 1; \
 	fi
 
 clean:
