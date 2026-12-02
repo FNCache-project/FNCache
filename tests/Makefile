@@ -86,7 +86,8 @@ helm-test:
 	command -v "$(HELM)" >/dev/null
 	@set -eu; \
 	rendered="$$(mktemp)"; \
-	trap 'rm -f "$$rendered"' EXIT; \
+	rbac_error="$$(mktemp)"; \
+	trap 'rm -f "$$rendered" "$$rbac_error"' EXIT; \
 	"$(HELM)" template oncache "$(CHART_DIR)" \
 		--set config.server.listenAddress=:9191 \
 		--set metrics.port=9191 \
@@ -112,10 +113,18 @@ helm-test:
 		exit 1; \
 	fi; \
 	if "$(HELM)" template oncache "$(CHART_DIR)" \
-		--set rbac.create=false >/dev/null 2>&1; then \
+		--set rbac.create=false >"$$rbac_error" 2>&1; then \
 		echo "expected rbac.create=false without rbac.serviceAccountName to fail Helm rendering"; \
 		exit 1; \
 	fi; \
+	grep -Fq 'rbac.serviceAccountName is required when rbac.create=false' "$$rbac_error"; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set rbac.create=false \
+		--set-string 'rbac.serviceAccountName= ' >"$$rbac_error" 2>&1; then \
+		echo "expected whitespace-only rbac.serviceAccountName to fail Helm rendering"; \
+		exit 1; \
+	fi; \
+	grep -Fq 'rbac.serviceAccountName is required when rbac.create=false' "$$rbac_error"; \
 	"$(HELM)" template oncache "$(CHART_DIR)" \
 		--set rbac.create=false \
 		--set rbac.serviceAccountName=external-oncache >"$$rendered"; \

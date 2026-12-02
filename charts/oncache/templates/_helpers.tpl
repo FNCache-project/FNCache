@@ -41,6 +41,7 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if .Values.rbac.create -}}
 {{- default (include "oncache.fullname" .) .Values.rbac.serviceAccountName -}}
 {{- else -}}
-{{- required "rbac.serviceAccountName is required when rbac.create=false" .Values.rbac.serviceAccountName -}}
+{{- $serviceAccountName := trim .Values.rbac.serviceAccountName -}}
+{{- required "rbac.serviceAccountName is required when rbac.create=false" $serviceAccountName -}}
 {{- end -}}
 {{- end -}}
