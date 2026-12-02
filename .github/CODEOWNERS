@@ -1,0 +1,21 @@
+# FNCache module ownership.
+# These entries request PR reviews only; branch protection is unchanged.
+
+/bpf/ @areniya
+/internal/datapath/ @areniya
+/internal/agent/ @areniya
+/internal/controlplane/ @areniya
+/internal/reconcile/ @areniya
+
+/internal/kubernetes/ @Dragonzz27
+
+/internal/endpoint/ @Lcos-000
+/internal/hostnet/ @Lcos-000
+/internal/ownership/ @Lcos-000
+/internal/cleanup/ @Lcos-000
+/internal/config/ @Lcos-000
+/cmd/oncache-agent/ @Lcos-000
+/charts/oncache/ @Lcos-000
+
+/internal/observability/ @Abtiotm
+/internal/server/ @Abtiotm
