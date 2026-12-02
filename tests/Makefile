@@ -125,6 +125,13 @@ helm-test:
 		exit 1; \
 	fi; \
 	grep -Fq 'rbac.serviceAccountName is required when rbac.create=false' "$$rbac_error"; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set agent.enabled=false \
+		--set rbac.create=false >"$$rbac_error" 2>&1; then \
+		echo "expected disabled agent with invalid RBAC configuration to fail Helm rendering"; \
+		exit 1; \
+	fi; \
+	grep -Fq 'rbac.serviceAccountName is required when rbac.create=false' "$$rbac_error"; \
 	"$(HELM)" template oncache "$(CHART_DIR)" \
 		--set rbac.create=false \
 		--set rbac.serviceAccountName=external-oncache >"$$rendered"; \
