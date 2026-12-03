@@ -471,6 +471,9 @@ func (r *DynamicRuntime) reconcileInitial(ctx context.Context) error {
 	if err := r.components.control.Disable(ctx); err != nil {
 		return fmt.Errorf("disable before initial discovery: %w", err)
 	}
+	if err := r.apiHealth.Check(ctx); err != nil {
+		return fmt.Errorf("initial Kubernetes API health: %w", err)
+	}
 	desired, err := r.observer.Discover(ctx)
 	if err != nil {
 		return fmt.Errorf("initial discovery: %w", err)

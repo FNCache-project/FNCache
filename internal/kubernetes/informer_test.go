@@ -239,15 +239,19 @@ func TestInformerSourceProbeAPIRecordsFailure(t *testing.T) {
 	if err := source.WaitForSync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	health := source.Health()
+	if !health.LastProbeAt.IsZero() || health.FreshAt(time.Now(), time.Minute) {
+		t.Fatalf("informer sync was reported as an API probe: %+v", health)
+	}
 	client.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		return true, nil, errors.New("API unavailable")
 	})
 	if err := source.ProbeAPI(ctx); err == nil || !strings.Contains(err.Error(), "probe Pod API") {
 		t.Fatalf("unexpected API probe error: %v", err)
 	}
-	health := source.Health()
-	if health.LastProbeErr == nil || !health.FreshAt(time.Now(), time.Minute) {
-		t.Fatalf("recent failed API probe was not retained as fresh: %+v", health)
+	health = source.Health()
+	if health.LastProbeErr == nil || health.FreshAt(time.Now(), time.Minute) {
+		t.Fatalf("failed initial API probe was reported as fresh: %+v", health)
 	}
 }
 
@@ -315,8 +319,15 @@ func TestInformerSourceRecoversAfterInitialIPv6PodConversionFailure(t *testing.T
 		t.Fatalf("recovered informer sync timed out: %v", syncCtx.Err())
 	}
 	health := source.Health()
-	if !health.Synced || health.InformerError != nil || !health.FreshAt(health.LastProbeAt, time.Minute) {
-		t.Fatalf("informer did not become healthy after conversion recovery: %+v", health)
+	if !health.Synced || health.InformerError != nil || !health.LastProbeAt.IsZero() || health.FreshAt(time.Now(), time.Minute) {
+		t.Fatalf("informer recovery was reported as an API probe: %+v", health)
+	}
+	if err := source.ProbeAPI(ctx); err != nil {
+		t.Fatal(err)
+	}
+	health = source.Health()
+	if health.InformerError != nil || !health.FreshAt(health.LastProbeAt, time.Minute) {
+		t.Fatalf("successful API probe did not make recovered informer healthy: %+v", health)
 	}
 }
 

@@ -402,6 +402,46 @@ func TestDynamicRuntimeStartsKubernetesControlChain(t *testing.T) {
 	}
 }
 
+func TestDynamicRuntimeRequiresInitialKubernetesProbe(t *testing.T) {
+	sources := controlplane.Sources{Preflight: dynamicObserverPreflight{}, Flannel: dynamicObserverFlannel{}, Endpoints: dynamicObserverEndpoints{}, Pins: dynamicRuntimePins{}, TC: dynamicRuntimeTC{}, Rules: dynamicObserverRules{}}
+	events := []string{}
+	published := &atomic.Bool{}
+	control := &dynamicRuntimeHeartbeatControl{localHandlerControl: &localHandlerControl{events: &events}}
+	cfg := dynamicTestConfig()
+	cfg.Kube.ResyncInterval = config.Duration(time.Hour)
+	client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: types.UID("node-a")}})
+	var nodeLists atomic.Int32
+	client.PrependReactor("list", "nodes", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if nodeLists.Add(1) > 1 {
+			return true, nil, errors.New("API unavailable")
+		}
+		return false, nil, nil
+	})
+	factory := func(context.Context, datapathComponentConfig) (*datapathComponents, error) {
+		return dynamicRuntimeComponents(t, sources, control, &events, published), nil
+	}
+	runtime, err := newDynamicRuntimeWithFactory(cfg, client, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	err = runtime.Run(ctx)
+	if !errors.Is(err, ErrKubernetesAPIStale) {
+		t.Fatalf("Run error = %v, want ErrKubernetesAPIStale", err)
+	}
+	if runtime.AgentState() != reconcile.AgentDisabled {
+		t.Fatalf("agent state = %s, want %s", runtime.AgentState(), reconcile.AgentDisabled)
+	}
+	if published.Load() {
+		t.Fatal("initial Kubernetes API probe failure published control state")
+	}
+	if control.DisableCount() == 0 {
+		t.Fatal("initial Kubernetes API probe failure did not disable the fast path")
+	}
+}
+
 // TestDynamicRuntimeRecoversInitialEndpointScan verifies the startup retry loop.
 func TestDynamicRuntimeRecoversInitialEndpointScan(t *testing.T) {
 	endpoints := &dynamicRuntimeToggleEndpoints{readyAfter: 4}
