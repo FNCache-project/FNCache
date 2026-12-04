@@ -44,6 +44,7 @@ type DynamicRuntime struct {
 	components     *datapathComponents
 	observer       *DynamicObserver
 	worker         *queue.Worker
+	workerFailures chan error
 	heartbeat      *HeartbeatRefresher
 	apiHealth      *APIHealthMonitor
 	flannelHealth  *FlannelHealthMonitor
@@ -170,7 +171,7 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 			observability.HeartbeatFresh: false,
 		},
 	})
-	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector}, nil
+	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, workerFailures: make(chan error, 1)}, nil
 }
 
 // Run starts the dynamic runtime and blocks until it stops or fails.
@@ -367,6 +368,16 @@ type runtimeStopResult struct {
 	stoppingRequested bool
 }
 
+func (r *DynamicRuntime) reportWorkerFailure(err error) {
+	if r == nil || err == nil || r.workerFailures == nil {
+		return
+	}
+	select {
+	case r.workerFailures <- err:
+	default:
+	}
+}
+
 // waitForRuntimeStop waits for the first runtime stop or failure event.
 func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan struct{}, heartbeatDone <-chan error, scanResults <-chan ScanResult) runtimeStopResult {
 	var result runtimeStopResult
@@ -383,6 +394,20 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 					heartbeatErr = fmt.Errorf("heartbeat refresher stopped unexpectedly")
 				}
 				result.failureErr = heartbeatErr
+			}
+			r.Status(context.Background())
+			return result
+		case workerErr := <-r.workerFailures:
+			if workerErr == nil {
+				continue
+			}
+			r.healthEpoch.Invalidate()
+			if ctx.Err() != nil {
+				result.stoppingRequested = true
+				result.stopErr = r.transition(context.Background(), reconcile.AgentStopping)
+			} else {
+				r.setDatapathUnavailable(reconcile.ReasonLocalNodeMissing)
+				result.failureErr = workerErr
 			}
 			r.Status(context.Background())
 			return result
@@ -732,8 +757,17 @@ func (r *DynamicRuntime) initializeDatapath(ctx context.Context) error {
 		_ = components.Close()
 		return err
 	}
+	handler := func(ctx context.Context, key reconcile.ReconcileKey) error {
+		err := router.Handle(ctx, key)
+		if err == nil || ctx.Err() != nil || !errors.Is(err, ErrLocalNodeMissing) {
+			return err
+		}
+		failure := reconcile.NewClassifiedError(reconcile.ErrorSafetyViolation, reconcile.ReasonLocalNodeMissing, 0, err)
+		r.reportWorkerFailure(failure)
+		return failure
+	}
 	worker, err := queue.NewWorkerWithBarrierAndLoggerAndGeneration(
-		r.queue, router.Handle, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration,
+		r.queue, handler, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration,
 	)
 	if err != nil {
 		_ = components.Close()

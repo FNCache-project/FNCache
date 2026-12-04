@@ -77,6 +77,18 @@ func (dynamicRuntimePins) Scan(context.Context) (reconcile.ActualState, error) {
 	return reconcile.ActualState{Control: reconcile.ControlState{Verified: true}, Programs: programs, Maps: maps}, nil
 }
 
+type dynamicRuntimeCountingPins struct {
+	state      func() reconcile.AgentState
+	readyScans *atomic.Int32
+}
+
+func (p *dynamicRuntimeCountingPins) Scan(ctx context.Context) (reconcile.ActualState, error) {
+	if p.state != nil && p.state() == reconcile.AgentReady && p.readyScans != nil {
+		p.readyScans.Add(1)
+	}
+	return dynamicRuntimePins{}.Scan(ctx)
+}
+
 type dynamicRuntimeEnsurers struct{}
 
 func (dynamicRuntimeEnsurers) EnsureCollection(context.Context, reconcile.DesiredState, reconcile.ActualState) (bool, error) {
@@ -399,6 +411,71 @@ func TestDynamicRuntimeStartsKubernetesControlChain(t *testing.T) {
 	}
 	if err := runtime.Run(context.Background()); err == nil {
 		t.Fatal("restarting a stopped runtime unexpectedly succeeded")
+	}
+}
+
+func TestDynamicRuntimeDegradesWhenLocalNodeIsDeleted(t *testing.T) {
+	events := []string{}
+	published := &atomic.Bool{}
+	readyScans := &atomic.Int32{}
+	pins := &dynamicRuntimeCountingPins{readyScans: readyScans}
+	sources := controlplane.Sources{Preflight: dynamicObserverPreflight{}, Flannel: dynamicObserverFlannel{}, Endpoints: dynamicObserverEndpoints{}, Pins: pins, TC: dynamicRuntimeTC{}, Rules: dynamicObserverRules{}}
+	control := &dynamicRuntimeHeartbeatControl{localHandlerControl: &localHandlerControl{events: &events}}
+	cfg := dynamicTestConfig()
+	cfg.Heartbeat.Interval = config.Duration(10 * time.Millisecond)
+	client := fake.NewSimpleClientset(&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: types.UID("node-a")}})
+	factory := func(context.Context, datapathComponentConfig) (*datapathComponents, error) {
+		return dynamicRuntimeComponents(t, sources, control, &events, published), nil
+	}
+	runtime, err := newDynamicRuntimeWithFactory(cfg, client, factory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins.state = runtime.AgentState
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- runtime.Run(ctx) }()
+
+	deadline := time.Now().Add(time.Second)
+	for runtime.AgentState() != reconcile.AgentReady && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if runtime.AgentState() != reconcile.AgentReady {
+		t.Fatalf("agent state = %s, want %s", runtime.AgentState(), reconcile.AgentReady)
+	}
+	if !published.Load() {
+		t.Fatal("initial reconciliation did not publish control state")
+	}
+	deadline = time.Now().Add(time.Second)
+	for readyScans.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if readyScans.Load() == 0 {
+		t.Fatal("initial full scan did not complete after the agent became Ready")
+	}
+	disablesBeforeDelete := control.DisableCount()
+	if err := client.CoreV1().Nodes().Delete(ctx, "node-a", metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case err := <-done:
+		if !errors.Is(err, ErrLocalNodeMissing) {
+			t.Fatalf("runtime error = %v, want ErrLocalNodeMissing", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("local Node deletion did not fail the runtime promptly")
+	}
+	if runtime.AgentState() != reconcile.AgentDegraded {
+		t.Fatalf("agent state = %s, want %s", runtime.AgentState(), reconcile.AgentDegraded)
+	}
+	if control.DisableCount() <= disablesBeforeDelete {
+		t.Fatalf("local Node deletion did not disable fast path: before=%d after=%d", disablesBeforeDelete, control.DisableCount())
+	}
+	snapshot := runtime.SnapshotStore().Snapshot()
+	if snapshot.State != reconcile.AgentDegraded || snapshot.Ready || snapshot.DatapathEnabled {
+		t.Fatalf("local Node deletion snapshot = %+v", snapshot)
 	}
 }
 

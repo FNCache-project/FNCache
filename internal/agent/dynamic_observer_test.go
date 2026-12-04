@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"testing"
 
@@ -125,6 +126,20 @@ func TestDynamicObserverBuildsLatestDesiredAndActualState(t *testing.T) {
 		t.Fatalf("unexpected dynamic TC links: %+v", scannedLinks)
 	}
 }
+
+func TestDynamicObserverReturnsTypedErrorWhenLocalNodeIsMissing(t *testing.T) {
+	observer, err := NewDynamicObserver(dynamicTestConfig(), kubernetes.NewSnapshotStore(), controlplane.Sources{
+		Preflight: dynamicObserverPreflight{}, Flannel: dynamicObserverFlannel{}, Endpoints: dynamicObserverEndpoints{},
+		Pins: dynamicObserverPins{}, TC: dynamicObserverTC{}, Rules: dynamicObserverRules{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := observer.Desired(context.Background()); !errors.Is(err, ErrLocalNodeMissing) {
+		t.Fatalf("missing local Node error = %v, want ErrLocalNodeMissing", err)
+	}
+}
+
 func TestDynamicObserverScanPropagatesEndpointScanSkipped(t *testing.T) {
 	cfg := dynamicTestConfig()
 	store := kubernetes.NewSnapshotStore()
