@@ -1,3 +1,4 @@
+{{- include "oncache.validateServiceAccountName" . -}}
 {{- if .Values.agent.enabled }}
 {{- include "oncache.validateHTTPPort" . }}
 apiVersion: apps/v1
