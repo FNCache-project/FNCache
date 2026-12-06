@@ -326,9 +326,12 @@ func (r *DynamicRuntime) Run(ctx context.Context) (runErr error) {
 		}
 	}
 	if failureErr != nil {
-		disableCtx, disableCancel := context.WithTimeout(context.Background(), time.Duration(r.config.Heartbeat.Timeout))
-		disableErr := r.components.control.Disable(disableCtx)
-		disableCancel()
+		var disableErr error
+		if !stopResult.fastPathDisabled {
+			disableCtx, disableCancel := context.WithTimeout(context.Background(), time.Duration(r.config.Heartbeat.Timeout))
+			disableErr = r.components.control.Disable(disableCtx)
+			disableCancel()
+		}
 		degradedErr := r.transition(context.Background(), reconcile.AgentDegraded)
 		runErr = errors.Join(failureErr, disableErr, degradedErr)
 		r.Status(context.Background())
@@ -366,6 +369,7 @@ type runtimeStopResult struct {
 	failureErr        error
 	stopErr           error
 	stoppingRequested bool
+	fastPathDisabled  bool
 }
 
 func (r *DynamicRuntime) reportWorkerFailure(err error) {
@@ -407,7 +411,9 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 				result.stopErr = r.transition(context.Background(), reconcile.AgentStopping)
 			} else {
 				r.setDatapathUnavailable(reconcile.ReasonLocalNodeMissing)
-				result.failureErr = workerErr
+				disableErr := r.disableFastPathForFailure()
+				result.fastPathDisabled = disableErr == nil
+				result.failureErr = errors.Join(workerErr, disableErr)
 			}
 			r.Status(context.Background())
 			return result
@@ -488,6 +494,19 @@ func (r *DynamicRuntime) disableFastPathForShutdown() error {
 	defer cancel()
 	if err := r.components.control.Disable(ctx); err != nil {
 		return fmt.Errorf("disable fast path during shutdown: %w", err)
+	}
+	return nil
+}
+
+func (r *DynamicRuntime) disableFastPathForFailure() error {
+	if r.components == nil || r.components.control == nil {
+		return nil
+	}
+	timeout := time.Duration(r.config.Heartbeat.Timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := r.components.control.Disable(ctx); err != nil {
+		return fmt.Errorf("disable fast path after runtime failure: %w", err)
 	}
 	return nil
 }

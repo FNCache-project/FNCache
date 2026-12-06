@@ -303,6 +303,36 @@ func TestWaitForRuntimeStopHandlesClosedScanResults(t *testing.T) {
 	}
 }
 
+func TestWaitForRuntimeStopDisablesImmediatelyOnWorkerFailure(t *testing.T) {
+	events := []string{}
+	control := &dynamicRuntimeHeartbeatControl{localHandlerControl: &localHandlerControl{events: &events}}
+	runtime := &DynamicRuntime{
+		config:         dynamicTestConfig(),
+		healthEpoch:    NewHealthEpoch(),
+		lifecycle:      reconcile.NewAgentStateMachine(),
+		components:     &datapathComponents{control: control},
+		workerFailures: make(chan error, 1),
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReconciling); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReady); err != nil {
+		t.Fatal(err)
+	}
+	failure := reconcile.NewClassifiedError(reconcile.ErrorSafetyViolation, reconcile.ReasonLocalNodeMissing, 0, ErrLocalNodeMissing)
+	runtime.workerFailures <- failure
+	result := runtime.waitForRuntimeStop(context.Background(), nil, nil, nil)
+	if !errors.Is(result.failureErr, ErrLocalNodeMissing) {
+		t.Fatalf("worker failure = %v, want ErrLocalNodeMissing", result.failureErr)
+	}
+	if !result.fastPathDisabled || control.DisableCount() != 1 {
+		t.Fatalf("worker failure did not disable fast path immediately: result=%+v disables=%d events=%v", result, control.DisableCount(), events)
+	}
+	if runtime.datapathReady {
+		t.Fatal("worker failure left datapath marked ready")
+	}
+}
+
 func dynamicRuntimePublisher(t *testing.T, published *atomic.Bool) *controlplane.Publisher {
 	t.Helper()
 	publisher, err := controlplane.NewPublisher(dynamicRuntimeCommitter{}, dynamicRuntimePublisherControl{published: published}, controlplane.PublishConfig{InstallationID: "install", NodeUID: "node-a", ELFBuildID: "sha256:test", HeartbeatNS: 1, HeartbeatTimeoutNS: 5})
