@@ -105,29 +105,56 @@ type InformerSource struct {
 	nodeEventHandler func(interface{}, interface{})
 }
 
+// InformerOptions controls the shared informer and its event-handler resyncs.
+// A zero HandlerResyncPeriod disables synthetic cache updates while leaving
+// normal list/watch delivery enabled.
+type InformerOptions struct {
+	// ResyncPeriod is the shared informer factory's resync check period.
+	// It does not by itself deliver synthetic events to this source.
+	ResyncPeriod time.Duration
+	// HandlerResyncPeriod is the period for synthetic updates delivered to
+	// the source handlers. Zero disables those updates.
+	HandlerResyncPeriod time.Duration
+}
+
 func NewInformerSource(client kubernetes.Interface, store *SnapshotStore, resyncPeriod time.Duration) (*InformerSource, error) {
-	if client == nil || store == nil {
-		return nil, fmt.Errorf("kubernetes client and snapshot store are required")
-	}
 	if resyncPeriod < 0 {
 		return nil, fmt.Errorf("resync period cannot be negative")
 	}
-	factory := informers.NewSharedInformerFactory(client, resyncPeriod)
+	return NewInformerSourceWithOptions(client, store, InformerOptions{ResyncPeriod: resyncPeriod, HandlerResyncPeriod: resyncPeriod})
+}
+
+// NewInformerSourceWithOptions creates an informer source with independently
+// configurable factory and handler resync periods.
+func NewInformerSourceWithOptions(client kubernetes.Interface, store *SnapshotStore, options InformerOptions) (*InformerSource, error) {
+	if client == nil || store == nil {
+		return nil, fmt.Errorf("kubernetes client and snapshot store are required")
+	}
+	if options.ResyncPeriod < 0 || options.HandlerResyncPeriod < 0 {
+		return nil, fmt.Errorf("informer resync periods cannot be negative")
+	}
+	factoryResyncPeriod := options.ResyncPeriod
+	if options.HandlerResyncPeriod > factoryResyncPeriod {
+		// A shared informer with a zero check period cannot honor a positive
+		// handler resync request.
+		factoryResyncPeriod = options.HandlerResyncPeriod
+	}
+	factory := informers.NewSharedInformerFactory(client, factoryResyncPeriod)
 	source := &InformerSource{factory: factory, pods: factory.Core().V1().Pods(), nodes: factory.Core().V1().Nodes(), client: client, store: store, errorChanged: make(chan struct{})}
-	podRegistration, err := source.pods.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	podRegistration, err := source.pods.Informer().AddEventHandlerWithResyncPeriod(cache.ResourceEventHandlerFuncs{
 		AddFunc:    source.addPod,
 		UpdateFunc: source.updatePod,
 		DeleteFunc: source.deletePod,
-	})
+	}, options.HandlerResyncPeriod)
 	if err != nil {
 		return nil, fmt.Errorf("register Pod informer handler: %w", err)
 	}
 	source.podRegistration = podRegistration
-	nodeRegistration, err := source.nodes.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
+	nodeRegistration, err := source.nodes.Informer().AddEventHandlerWithResyncPeriod(cache.ResourceEventHandlerFuncs{
 		AddFunc:    source.addNode,
 		UpdateFunc: source.updateNode,
 		DeleteFunc: source.deleteNode,
-	})
+	}, options.HandlerResyncPeriod)
 	if err != nil {
 		return nil, fmt.Errorf("register Node informer handler: %w", err)
 	}
