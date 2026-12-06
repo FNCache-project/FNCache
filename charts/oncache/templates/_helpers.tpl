@@ -20,6 +20,10 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- define "oncache.validateHTTPPort" -}}
 {{- $address := required "config.server.listenAddress is required" .Values.config.server.listenAddress | toString -}}
 {{- $port := "" -}}
+{{- $metricsPort := int .Values.metrics.port -}}
+{{- if or (lt $metricsPort 1) (gt $metricsPort 65535) -}}
+{{- fail (printf "metrics.port %v must be between 1 and 65535" .Values.metrics.port) -}}
+{{- end -}}
 {{- if regexMatch "^\\[[^]]+\\]:[0-9]+$" $address -}}
 {{- $port = regexFind "[0-9]+$" $address -}}
 {{- else if regexMatch "^[^:]*:[0-9]+$" $address -}}
@@ -27,8 +31,17 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- else -}}
 {{- fail (printf "config.server.listenAddress %q must be a host:port address; bracket IPv6 addresses" $address) -}}
 {{- end -}}
-{{- if ne (atoi $port) (int .Values.metrics.port) -}}
+{{- if ne (atoi $port) $metricsPort -}}
 {{- fail (printf "config.server.listenAddress port %s must match metrics.port %v" $port .Values.metrics.port) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oncache.validateObservability" -}}
+{{- if and .Values.metrics.serviceMonitor.enabled (not .Values.metrics.enabled) -}}
+{{- fail "metrics.serviceMonitor.enabled requires metrics.enabled=true" -}}
+{{- end -}}
+{{- if and .Values.metrics.serviceMonitor.enabled (not .Values.metrics.service.enabled) -}}
+{{- fail "metrics.serviceMonitor.enabled requires metrics.service.enabled=true" -}}
 {{- end -}}
 {{- end -}}
 

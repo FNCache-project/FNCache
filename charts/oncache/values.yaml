@@ -87,18 +87,50 @@ affinity: {}
 probes:
   enabled: true
   startup:
+    path: /livez
+    initialDelaySeconds: 0
     periodSeconds: 2
+    timeoutSeconds: 2
+    successThreshold: 1
     failureThreshold: 30
   liveness:
+    path: /livez
+    initialDelaySeconds: 0
     periodSeconds: 10
     timeoutSeconds: 2
+    successThreshold: 1
     failureThreshold: 3
   readiness:
+    path: /readyz
+    initialDelaySeconds: 0
     periodSeconds: 5
     timeoutSeconds: 2
+    successThreshold: 1
     failureThreshold: 3
 
 metrics:
   enabled: false
   port: 9090
   serviceType: ClusterIP
+  service:
+    # Keep this enabled by default so metrics.enabled=true preserves the
+    # existing Service behavior. Set it to false to disable the Service only.
+    enabled: true
+    annotations: {}
+  serviceMonitor:
+    enabled: false
+    namespace: ""
+    labels: {}
+    path: /metrics
+    scheme: http
+    interval: 30s
+    scrapeTimeout: 10s
+    honorLabels: false
+    relabelings: []
+    metricRelabelings: []
+  networkPolicy:
+    enabled: false
+    from:
+      - namespaceSelector:
+          matchLabels:
+            kubernetes.io/metadata.name: monitoring
