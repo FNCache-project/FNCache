@@ -64,7 +64,7 @@ func dialCRIConnection(ctx context.Context, path string) (*grpc.ClientConn, erro
 }
 
 func probeContainerdCRI(ctx context.Context, path string) error {
-	if _, err := unixSocketPath(path); err != nil {
+	if _, err := ParseUnixSocketPath(path); err != nil {
 		return err
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, runtimeEndpointProbeTimeout)
@@ -85,7 +85,7 @@ func DialContainerdCRI(ctx context.Context, endpoint string) (*CRISandboxResolve
 }
 
 func dialContainerdCRI(ctx context.Context, endpoint string, timeout time.Duration) (*CRISandboxResolver, io.Closer, error) {
-	path, err := unixSocketPath(endpoint)
+	path, err := ParseUnixSocketPath(endpoint)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -201,7 +201,8 @@ func parseSandboxPIDValue(raw string) (int, error) {
 	return value, nil
 }
 
-func unixSocketPath(endpoint string) (string, error) {
+// ParseUnixSocketPath parses a Unix runtime endpoint into an absolute socket path.
+func ParseUnixSocketPath(endpoint string) (string, error) {
 	path := strings.TrimPrefix(endpoint, "unix://")
 	path = strings.TrimPrefix(path, "unix:")
 	if path == "" || !filepath.IsAbs(path) {

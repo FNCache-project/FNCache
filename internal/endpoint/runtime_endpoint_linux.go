@@ -41,7 +41,7 @@ func resolveContainerdEndpoint(ctx context.Context, endpoint string, candidates 
 		return "", err
 	}
 	if endpoint != RuntimeEndpointAuto {
-		if _, err := unixSocketPath(endpoint); err != nil {
+		if _, err := ParseUnixSocketPath(endpoint); err != nil {
 			return "", err
 		}
 		return endpoint, nil
@@ -55,7 +55,7 @@ func resolveContainerdEndpoint(ctx context.Context, endpoint string, candidates 
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
-		path, err := unixSocketPath(candidate)
+		path, err := ParseUnixSocketPath(candidate)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%q: %v", candidate, err))
 			continue
