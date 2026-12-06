@@ -73,6 +73,29 @@ func TestStatusClearsStaleDatapathMetadataAfterObservedDisabled(t *testing.T) {
 	}
 }
 
+func TestStatusPreservesDatapathFailureReasonWhenDegraded(t *testing.T) {
+	runtime := &DynamicRuntime{
+		config:      dynamicTestConfig(),
+		snapshots:   observability.NewSnapshotStore(),
+		lifecycle:   reconcile.NewAgentStateMachine(),
+		healthEpoch: NewHealthEpoch(),
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReconciling); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReady); err != nil {
+		t.Fatal(err)
+	}
+	runtime.setDatapathUnavailable(reconcile.ReasonLocalNodeMissing)
+	if err := runtime.lifecycle.Transition(reconcile.AgentDegraded); err != nil {
+		t.Fatal(err)
+	}
+	got := runtime.Status(context.Background())
+	if got.Ready || got.DatapathEnabled || got.Reason != reconcile.ReasonLocalNodeMissing {
+		t.Fatalf("degraded status lost datapath failure reason: %+v", got)
+	}
+}
+
 func TestStatusLogsHealthFailureAndRecovery(t *testing.T) {
 	var output bytes.Buffer
 	logger, err := observability.New(observability.LoggingConfig{

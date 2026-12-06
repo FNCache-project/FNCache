@@ -53,9 +53,7 @@ func (r *DynamicRuntime) Status(ctx context.Context) observability.Snapshot {
 	snapshot.Ready = snapshot.State == reconcile.AgentReady && snapshot.HealthReady()
 	if snapshot.Ready {
 		snapshot.Reason = ""
-	} else if snapshot.State == reconcile.AgentReady && datapathReason != "" && !snapshot.DatapathEnabled {
-		snapshot.Reason = datapathReason
-	} else if snapshot.State == reconcile.AgentDisabled && datapathReason != "" && !snapshot.DatapathEnabled {
+	} else if datapathReason != "" && !snapshot.DatapathEnabled && (snapshot.State == reconcile.AgentReady || snapshot.State == reconcile.AgentDisabled || snapshot.State == reconcile.AgentDegraded) {
 		snapshot.Reason = datapathReason
 	} else if snapshot.Reason == "" {
 		snapshot.Reason = readinessReason(snapshot)

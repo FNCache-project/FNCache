@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sort"
 	"sync"
@@ -15,6 +16,8 @@ import (
 	"github.com/cat-cc-Lcos/FNCache/internal/kubernetes"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
+
+var ErrLocalNodeMissing = errors.New("local Node missing from Snapshot")
 
 type DynamicObserver struct {
 	config         config.AgentConfiguration
@@ -65,7 +68,7 @@ func (o *DynamicObserver) Scan(ctx context.Context) (reconcile.ActualState, erro
 func (o *DynamicObserver) buildObserver(ctx context.Context, snapshot kubernetes.Snapshot) (*controlplane.Observer, error) {
 	node, ok := snapshot.Nodes[o.config.NodeName]
 	if !ok || node.Identity.UID == "" {
-		return nil, fmt.Errorf("local Node %q is missing from Snapshot", o.config.NodeName)
+		return nil, fmt.Errorf("local Node %q is missing from Snapshot: %w", o.config.NodeName, ErrLocalNodeMissing)
 	}
 	flannelRequest := flannel.DiscoveryRequest{
 		VXLANLinkName: o.config.Overlay.VXLANLinkName, UnderlayDevice: o.config.Overlay.Device,

@@ -44,6 +44,7 @@ type DynamicRuntime struct {
 	components     *datapathComponents
 	observer       *DynamicObserver
 	worker         *queue.Worker
+	workerFailures chan error
 	heartbeat      *HeartbeatRefresher
 	apiHealth      *APIHealthMonitor
 	flannelHealth  *FlannelHealthMonitor
@@ -170,7 +171,7 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 			observability.HeartbeatFresh: false,
 		},
 	})
-	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector}, nil
+	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, workerFailures: make(chan error, 1)}, nil
 }
 
 // Run starts the dynamic runtime and blocks until it stops or fails.
@@ -325,9 +326,12 @@ func (r *DynamicRuntime) Run(ctx context.Context) (runErr error) {
 		}
 	}
 	if failureErr != nil {
-		disableCtx, disableCancel := context.WithTimeout(context.Background(), time.Duration(r.config.Heartbeat.Timeout))
-		disableErr := r.components.control.Disable(disableCtx)
-		disableCancel()
+		var disableErr error
+		if !stopResult.fastPathDisabled {
+			disableCtx, disableCancel := context.WithTimeout(context.Background(), time.Duration(r.config.Heartbeat.Timeout))
+			disableErr = r.components.control.Disable(disableCtx)
+			disableCancel()
+		}
 		degradedErr := r.transition(context.Background(), reconcile.AgentDegraded)
 		runErr = errors.Join(failureErr, disableErr, degradedErr)
 		r.Status(context.Background())
@@ -365,6 +369,17 @@ type runtimeStopResult struct {
 	failureErr        error
 	stopErr           error
 	stoppingRequested bool
+	fastPathDisabled  bool
+}
+
+func (r *DynamicRuntime) reportWorkerFailure(err error) {
+	if r == nil || err == nil || r.workerFailures == nil {
+		return
+	}
+	select {
+	case r.workerFailures <- err:
+	default:
+	}
 }
 
 // waitForRuntimeStop waits for the first runtime stop or failure event.
@@ -383,6 +398,22 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 					heartbeatErr = fmt.Errorf("heartbeat refresher stopped unexpectedly")
 				}
 				result.failureErr = heartbeatErr
+			}
+			r.Status(context.Background())
+			return result
+		case workerErr := <-r.workerFailures:
+			if workerErr == nil {
+				continue
+			}
+			r.healthEpoch.Invalidate()
+			if ctx.Err() != nil {
+				result.stoppingRequested = true
+				result.stopErr = r.transition(context.Background(), reconcile.AgentStopping)
+			} else {
+				r.setDatapathUnavailable(reconcile.ReasonLocalNodeMissing)
+				disableErr := r.disableFastPathForFailure()
+				result.fastPathDisabled = disableErr == nil
+				result.failureErr = errors.Join(workerErr, disableErr)
 			}
 			r.Status(context.Background())
 			return result
@@ -463,6 +494,19 @@ func (r *DynamicRuntime) disableFastPathForShutdown() error {
 	defer cancel()
 	if err := r.components.control.Disable(ctx); err != nil {
 		return fmt.Errorf("disable fast path during shutdown: %w", err)
+	}
+	return nil
+}
+
+func (r *DynamicRuntime) disableFastPathForFailure() error {
+	if r.components == nil || r.components.control == nil {
+		return nil
+	}
+	timeout := time.Duration(r.config.Heartbeat.Timeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if err := r.components.control.Disable(ctx); err != nil {
+		return fmt.Errorf("disable fast path after runtime failure: %w", err)
 	}
 	return nil
 }
@@ -732,8 +776,17 @@ func (r *DynamicRuntime) initializeDatapath(ctx context.Context) error {
 		_ = components.Close()
 		return err
 	}
+	handler := func(ctx context.Context, key reconcile.ReconcileKey) error {
+		err := router.Handle(ctx, key)
+		if err == nil || ctx.Err() != nil || !errors.Is(err, ErrLocalNodeMissing) {
+			return err
+		}
+		failure := reconcile.NewClassifiedError(reconcile.ErrorSafetyViolation, reconcile.ReasonLocalNodeMissing, 0, err)
+		r.reportWorkerFailure(failure)
+		return failure
+	}
 	worker, err := queue.NewWorkerWithBarrierAndLoggerAndGeneration(
-		r.queue, router.Handle, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration,
+		r.queue, handler, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration,
 	)
 	if err != nil {
 		_ = components.Close()

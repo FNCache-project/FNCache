@@ -217,6 +217,7 @@ const (
 	ReasonEndpointSnapshotChanged = "ENDPOINT_SNAPSHOT_CHANGED"
 	ReasonPodIPReusePending       = "POD_IP_REUSE_PENDING"
 	ReasonEndpointIdentityReuse   = "ENDPOINT_IDENTITY_REUSE_PENDING"
+	ReasonLocalNodeMissing        = "LOCAL_NODE_MISSING"
 )
 
 type ClassifiedError struct {
