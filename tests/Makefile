@@ -107,19 +107,22 @@ helm-test:
 			--set config.server.listenAddress=:9191 \
 			--set metrics.port=9191 \
 			--set metrics.enabled=true \
+			--set metrics.serviceMonitor.port=metrics \
 			--set metrics.serviceMonitor.enabled=true \
 			--set metrics.serviceMonitor.scrapeTimeout=10s \
 			--set metrics.networkPolicy.enabled=true >"$$rendered"; \
 		grep -Fq 'listenAddress: ":9191"' "$$rendered"; \
+		grep -Fq 'name: "metrics"' "$$rendered"; \
 		grep -Fq 'containerPort: 9191' "$$rendered"; \
 		grep -Fq '      port: 9191' "$$rendered"; \
-		grep -Fq 'targetPort: http' "$$rendered"; \
+		grep -Fq 'targetPort: "metrics"' "$$rendered"; \
 		grep -Fq 'path: "/livez"' "$$rendered"; \
 		grep -Fq 'path: "/readyz"' "$$rendered"; \
 		grep -Fq 'initialDelaySeconds: 0' "$$rendered"; \
 		grep -Fq 'successThreshold: 1' "$$rendered"; \
 		grep -Fq 'timeoutSeconds: 2' "$$rendered"; \
 		grep -Fq 'kind: ServiceMonitor' "$$rendered"; \
+		grep -Fq '    - port: "metrics"' "$$rendered"; \
 		grep -Fq 'scrapeTimeout: "10s"' "$$rendered"; \
 		grep -Fq 'kind: NetworkPolicy' "$$rendered"; \
 		grep -Fq 'kubernetes.io/metadata.name: monitoring' "$$rendered"; \
@@ -160,6 +163,13 @@ helm-test:
 	if "$(HELM)" template oncache "$(CHART_DIR)" \
 		--set metrics.port=0 >/dev/null 2>&1; then \
 		echo "expected metrics.port=0 to fail Helm rendering"; \
+		exit 1; \
+	fi; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set agent.enabled=false \
+		--set metrics.networkPolicy.enabled=true \
+		--set metrics.port=0 >/dev/null 2>&1; then \
+		echo "expected invalid metrics.port to fail when NetworkPolicy is enabled"; \
 		exit 1; \
 	fi; \
 	if "$(HELM)" template oncache "$(CHART_DIR)" \

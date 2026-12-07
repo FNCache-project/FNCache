@@ -121,6 +121,8 @@ metrics:
     enabled: false
     namespace: ""
     labels: {}
+    # Named HTTP port shared by the container, Service, probes, and monitor.
+    port: http
     path: /metrics
     scheme: http
     interval: 30s

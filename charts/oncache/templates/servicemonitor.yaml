@@ -18,7 +18,7 @@ spec:
     matchLabels:
       {{- include "oncache.selectorLabels" . | nindent 6 }}
   endpoints:
-    - port: http
+    - port: {{ .Values.metrics.serviceMonitor.port | quote }}
       path: {{ .Values.metrics.serviceMonitor.path | quote }}
       scheme: {{ .Values.metrics.serviceMonitor.scheme | quote }}
       interval: {{ .Values.metrics.serviceMonitor.interval | quote }}

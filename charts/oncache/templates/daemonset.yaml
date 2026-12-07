@@ -56,7 +56,7 @@ spec:
             - name: ONCACHE_INSTALLATION_ID
               value: {{ default (include "oncache.fullname" .) .Values.agent.installationID | quote }}
           ports:
-            - name: http
+            - name: {{ .Values.metrics.serviceMonitor.port | quote }}
               containerPort: {{ .Values.metrics.port }}
               protocol: TCP
           securityContext:
@@ -92,7 +92,7 @@ spec:
           startupProbe:
             httpGet:
               path: {{ .Values.probes.startup.path | quote }}
-              port: http
+              port: {{ .Values.metrics.serviceMonitor.port | quote }}
             initialDelaySeconds: {{ .Values.probes.startup.initialDelaySeconds }}
             periodSeconds: {{ .Values.probes.startup.periodSeconds }}
             timeoutSeconds: {{ .Values.probes.startup.timeoutSeconds }}
@@ -101,7 +101,7 @@ spec:
           livenessProbe:
             httpGet:
               path: {{ .Values.probes.liveness.path | quote }}
-              port: http
+              port: {{ .Values.metrics.serviceMonitor.port | quote }}
             initialDelaySeconds: {{ .Values.probes.liveness.initialDelaySeconds }}
             periodSeconds: {{ .Values.probes.liveness.periodSeconds }}
             timeoutSeconds: {{ .Values.probes.liveness.timeoutSeconds }}
@@ -110,7 +110,7 @@ spec:
           readinessProbe:
             httpGet:
               path: {{ .Values.probes.readiness.path | quote }}
-              port: http
+              port: {{ .Values.metrics.serviceMonitor.port | quote }}
             initialDelaySeconds: {{ .Values.probes.readiness.initialDelaySeconds }}
             periodSeconds: {{ .Values.probes.readiness.periodSeconds }}
             timeoutSeconds: {{ .Values.probes.readiness.timeoutSeconds }}

@@ -1,4 +1,5 @@
 {{- if and .Values.metrics.enabled .Values.metrics.service.enabled }}
+{{- include "oncache.validateMetricsPort" . }}
 apiVersion: v1
 kind: Service
 metadata:
@@ -15,8 +16,8 @@ spec:
   selector:
     {{- include "oncache.selectorLabels" . | nindent 4 }}
   ports:
-    - name: http
+    - name: {{ .Values.metrics.serviceMonitor.port | quote }}
       port: {{ .Values.metrics.port }}
-      targetPort: http
+      targetPort: {{ .Values.metrics.serviceMonitor.port | quote }}
       protocol: TCP
 {{- end }}
