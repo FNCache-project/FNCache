@@ -172,6 +172,18 @@ helm-test:
 		echo "expected invalid metrics.port to fail when NetworkPolicy is enabled"; \
 		exit 1; \
 	fi; \
+	for invalid_port_name in 1234 HTTP this-port-name-is-too-long; do \
+		if "$(HELM)" template oncache "$(CHART_DIR)" \
+			--set-string "metrics.serviceMonitor.port=$$invalid_port_name" >/dev/null 2>&1; then \
+			echo "expected invalid named port '$$invalid_port_name' to fail Helm rendering"; \
+			exit 1; \
+		fi; \
+	done; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set-string 'metrics.serviceMonitor.port=' >/dev/null 2>&1; then \
+		echo "expected an empty named port to fail Helm rendering"; \
+		exit 1; \
+	fi; \
 	if "$(HELM)" template oncache "$(CHART_DIR)" \
 		--set config.server.listenAddress=::1 \
 		--set metrics.port=1 >/dev/null 2>&1; then \

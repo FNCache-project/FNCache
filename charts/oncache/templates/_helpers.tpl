@@ -17,7 +17,15 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
+{{- define "oncache.validateMetricsPortName" -}}
+{{- $portName := .Values.metrics.serviceMonitor.port | toString -}}
+{{- if or (gt (len $portName) 15) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $portName)) -}}
+{{- fail (printf "metrics.serviceMonitor.port %q must be a lowercase Kubernetes named port: start with a letter, end with a letter or digit, use only lowercase letters, digits, or hyphens, and be at most 15 characters" $portName) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "oncache.validateMetricsPort" -}}
+{{- include "oncache.validateMetricsPortName" . -}}
 {{- $metricsPort := int .Values.metrics.port -}}
 {{- if or (lt $metricsPort 1) (gt $metricsPort 65535) -}}
 {{- fail (printf "metrics.port %v must be between 1 and 65535" .Values.metrics.port) -}}
