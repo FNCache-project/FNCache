@@ -133,12 +133,7 @@ func NewInformerSourceWithOptions(client kubernetes.Interface, store *SnapshotSt
 	if options.ResyncPeriod < 0 || options.HandlerResyncPeriod < 0 {
 		return nil, fmt.Errorf("informer resync periods cannot be negative")
 	}
-	factoryResyncPeriod := options.ResyncPeriod
-	if options.HandlerResyncPeriod > factoryResyncPeriod {
-		// A shared informer with a zero check period cannot honor a positive
-		// handler resync request.
-		factoryResyncPeriod = options.HandlerResyncPeriod
-	}
+	factoryResyncPeriod := informerFactoryResyncPeriod(options)
 	factory := informers.NewSharedInformerFactory(client, factoryResyncPeriod)
 	source := &InformerSource{factory: factory, pods: factory.Core().V1().Pods(), nodes: factory.Core().V1().Nodes(), client: client, store: store, errorChanged: make(chan struct{})}
 	podRegistration, err := source.pods.Informer().AddEventHandlerWithResyncPeriod(cache.ResourceEventHandlerFuncs{
@@ -160,6 +155,15 @@ func NewInformerSourceWithOptions(client kubernetes.Interface, store *SnapshotSt
 	}
 	source.nodeRegistration = nodeRegistration
 	return source, nil
+}
+
+func informerFactoryResyncPeriod(options InformerOptions) time.Duration {
+	if options.ResyncPeriod == 0 && options.HandlerResyncPeriod > 0 {
+		// A shared informer with a zero check period cannot honor a positive
+		// handler resync request, but an explicit factory period always wins.
+		return options.HandlerResyncPeriod
+	}
+	return options.ResyncPeriod
 }
 
 func (s *InformerSource) attachEventHandlers(podHandler, nodeHandler func(interface{}, interface{})) error {

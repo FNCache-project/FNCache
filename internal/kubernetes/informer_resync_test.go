@@ -16,6 +16,26 @@ import (
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
 
+func TestInformerFactoryResyncPeriodPreservesExplicitValue(t *testing.T) {
+	tests := []struct {
+		name    string
+		options InformerOptions
+		period  time.Duration
+	}{
+		{name: "zero periods", options: InformerOptions{}},
+		{name: "handler compensates zero factory", options: InformerOptions{HandlerResyncPeriod: time.Second}, period: time.Second},
+		{name: "explicit factory wins", options: InformerOptions{ResyncPeriod: time.Second, HandlerResyncPeriod: time.Minute}, period: time.Second},
+		{name: "legacy equal periods", options: InformerOptions{ResyncPeriod: time.Minute, HandlerResyncPeriod: time.Minute}, period: time.Minute},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := informerFactoryResyncPeriod(test.options); got != test.period {
+				t.Fatalf("factory resync period = %v, want %v", got, test.period)
+			}
+		})
+	}
+}
+
 func TestInformerSourceOptionsDisableHandlerResyncButKeepWatchDispatch(t *testing.T) {
 	client := fake.NewSimpleClientset(informerPod(), informerNode())
 	var updateActions, podEvents, nodeEvents atomic.Int32
