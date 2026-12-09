@@ -19,8 +19,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 
 {{- define "oncache.validateMetricsPortName" -}}
 {{- $portName := .Values.metrics.serviceMonitor.port | toString -}}
-{{- if or (gt (len $portName) 15) (not (regexMatch "^[a-z]([-a-z0-9]*[a-z0-9])?$" $portName)) -}}
-{{- fail (printf "metrics.serviceMonitor.port %q must be a lowercase Kubernetes named port: start with a letter, end with a letter or digit, use only lowercase letters, digits, or hyphens, and be at most 15 characters" $portName) -}}
+{{- $validShape := regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $portName -}}
+{{- $hasLetter := regexMatch "[a-z]" $portName -}}
+{{- $hasAdjacentHyphen := regexMatch "--" $portName -}}
+{{- if or (gt (len $portName) 15) (not $validShape) (not $hasLetter) $hasAdjacentHyphen -}}
+{{- fail (printf "metrics.serviceMonitor.port %q must be a Kubernetes named port: 1-15 characters, lowercase letters/digits/hyphens, alphanumeric boundaries, at least one letter, and no adjacent hyphens" $portName) -}}
 {{- end -}}
 {{- end -}}
 

@@ -107,22 +107,22 @@ helm-test:
 			--set config.server.listenAddress=:9191 \
 			--set metrics.port=9191 \
 			--set metrics.enabled=true \
-			--set metrics.serviceMonitor.port=metrics \
+			--set metrics.serviceMonitor.port=1-metrics \
 			--set metrics.serviceMonitor.enabled=true \
 			--set metrics.serviceMonitor.scrapeTimeout=10s \
 			--set metrics.networkPolicy.enabled=true >"$$rendered"; \
 		grep -Fq 'listenAddress: ":9191"' "$$rendered"; \
-		grep -Fq 'name: "metrics"' "$$rendered"; \
+		grep -Fq 'name: "1-metrics"' "$$rendered"; \
 		grep -Fq 'containerPort: 9191' "$$rendered"; \
 		grep -Fq '      port: 9191' "$$rendered"; \
-		grep -Fq 'targetPort: "metrics"' "$$rendered"; \
+		grep -Fq 'targetPort: "1-metrics"' "$$rendered"; \
 		grep -Fq 'path: "/livez"' "$$rendered"; \
 		grep -Fq 'path: "/readyz"' "$$rendered"; \
 		grep -Fq 'initialDelaySeconds: 0' "$$rendered"; \
 		grep -Fq 'successThreshold: 1' "$$rendered"; \
 		grep -Fq 'timeoutSeconds: 2' "$$rendered"; \
 		grep -Fq 'kind: ServiceMonitor' "$$rendered"; \
-		grep -Fq '    - port: "metrics"' "$$rendered"; \
+		grep -Fq '    - port: "1-metrics"' "$$rendered"; \
 		grep -Fq 'scrapeTimeout: "10s"' "$$rendered"; \
 		grep -Fq 'kind: NetworkPolicy' "$$rendered"; \
 		grep -Fq 'kubernetes.io/metadata.name: monitoring' "$$rendered"; \
@@ -172,7 +172,7 @@ helm-test:
 		echo "expected invalid metrics.port to fail when NetworkPolicy is enabled"; \
 		exit 1; \
 	fi; \
-	for invalid_port_name in 1234 HTTP this-port-name-is-too-long; do \
+	for invalid_port_name in 1234 HTTP a--b this-port-name-is-too-long; do \
 		if "$(HELM)" template oncache "$(CHART_DIR)" \
 			--set-string "metrics.serviceMonitor.port=$$invalid_port_name" >/dev/null 2>&1; then \
 			echo "expected invalid named port '$$invalid_port_name' to fail Helm rendering"; \
