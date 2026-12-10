@@ -135,7 +135,11 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 	}
 	store := kubernetes.NewSnapshotStore()
 	interval := time.Duration(cfg.Kube.ResyncInterval)
-	source, err := kubernetes.NewInformerSource(client, store, interval)
+	source, err := kubernetes.NewInformerSourceWithOptions(client, store, kubernetes.InformerOptions{
+		// The explicit scheduler below is the sole periodic reconcile fallback.
+		ResyncPeriod:        0,
+		HandlerResyncPeriod: 0,
+	})
 	if err != nil {
 		return nil, err
 	}
