@@ -27,9 +27,10 @@ type linkJSON struct {
 	LinkInfo struct {
 		InfoKind string `json:"info_kind"`
 		InfoData struct {
-			ID   uint32 `json:"id"`
-			Port uint16 `json:"port"`
-			Link string `json:"link"`
+			ID    uint32 `json:"id"`
+			Port  uint16 `json:"port"`
+			Link  string `json:"link"`
+			Local string `json:"local"`
 		} `json:"info_data"`
 	} `json:"linkinfo"`
 }
@@ -97,7 +98,7 @@ func (d *Discovery) Discover(ctx context.Context, req DiscoveryRequest) (Flannel
 	if err := d.readJSON(ctx, &addresses, "-j", "addr", "show", "dev", underlayName); err != nil {
 		return FlannelConfig{}, err
 	}
-	underlayIPv4, err := firstIPv4(addresses)
+	underlayIPv4, err := selectUnderlayIPv4(vxlanLink.LinkInfo.InfoData.Local, addresses)
 	if err != nil {
 		return FlannelConfig{}, err
 	}
@@ -147,16 +148,36 @@ func makeLinkIdentity(link linkJSON) (endpoint.LinkIdentity, error) {
 	return endpoint.LinkIdentity{IfIndex: link.IfIndex, IfName: link.IfName, MAC: mac}, nil
 }
 
-func firstIPv4(groups []addrJSON) (netip.Addr, error) {
+func selectUnderlayIPv4(local string, groups []addrJSON) (netip.Addr, error) {
+	if local != "" {
+		parsed, err := netip.ParseAddr(local)
+		if err != nil || !parsed.Is4() {
+			return netip.Addr{}, fmt.Errorf("%w: VXLAN local IPv4 address is invalid", ErrDiscoveryNotReady)
+		}
+		if !parsed.IsUnspecified() {
+			return parsed, nil
+		}
+	}
+
+	var candidate netip.Addr
+	found := false
 	for _, group := range groups {
 		for _, addr := range group.AddrInfo {
 			if addr.Family == "inet" {
 				parsed, err := netip.ParseAddr(addr.Local)
-				if err == nil && parsed.Is4() {
-					return parsed, nil
+				if err != nil || !parsed.Is4() || parsed.IsUnspecified() {
+					continue
 				}
+				if found && candidate != parsed {
+					return netip.Addr{}, fmt.Errorf("%w: VXLAN local IPv4 address is ambiguous", ErrDiscoveryNotReady)
+				}
+				candidate = parsed
+				found = true
 			}
 		}
+	}
+	if found {
+		return candidate, nil
 	}
 	return netip.Addr{}, fmt.Errorf("%w: underlay IPv4 address is missing", ErrDiscoveryNotReady)
 }
