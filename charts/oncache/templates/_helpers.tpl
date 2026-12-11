@@ -17,7 +17,26 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 
+{{- define "oncache.validateMetricsPortName" -}}
+{{- $portName := .Values.metrics.serviceMonitor.port | toString -}}
+{{- $validShape := regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $portName -}}
+{{- $hasLetter := regexMatch "[a-z]" $portName -}}
+{{- $hasAdjacentHyphen := regexMatch "--" $portName -}}
+{{- if or (gt (len $portName) 15) (not $validShape) (not $hasLetter) $hasAdjacentHyphen -}}
+{{- fail (printf "metrics.serviceMonitor.port %q must be a Kubernetes named port: 1-15 characters, lowercase letters/digits/hyphens, alphanumeric boundaries, at least one letter, and no adjacent hyphens" $portName) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oncache.validateMetricsPort" -}}
+{{- include "oncache.validateMetricsPortName" . -}}
+{{- $metricsPort := int .Values.metrics.port -}}
+{{- if or (lt $metricsPort 1) (gt $metricsPort 65535) -}}
+{{- fail (printf "metrics.port %v must be between 1 and 65535" .Values.metrics.port) -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "oncache.validateHTTPPort" -}}
+{{- include "oncache.validateMetricsPort" . -}}
 {{- $address := required "config.server.listenAddress is required" .Values.config.server.listenAddress | toString -}}
 {{- $port := "" -}}
 {{- if regexMatch "^\\[[^]]+\\]:[0-9]+$" $address -}}
@@ -29,6 +48,15 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 {{- end -}}
 {{- if ne (atoi $port) (int .Values.metrics.port) -}}
 {{- fail (printf "config.server.listenAddress port %s must match metrics.port %v" $port .Values.metrics.port) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "oncache.validateObservability" -}}
+{{- if and .Values.metrics.serviceMonitor.enabled (not .Values.metrics.enabled) -}}
+{{- fail "metrics.serviceMonitor.enabled requires metrics.enabled=true" -}}
+{{- end -}}
+{{- if and .Values.metrics.serviceMonitor.enabled (not .Values.metrics.service.enabled) -}}
+{{- fail "metrics.serviceMonitor.enabled requires metrics.service.enabled=true" -}}
 {{- end -}}
 {{- end -}}
 

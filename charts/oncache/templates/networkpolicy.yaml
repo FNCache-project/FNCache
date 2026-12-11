@@ -1,0 +1,22 @@
+{{- if .Values.metrics.networkPolicy.enabled }}
+{{- include "oncache.validateMetricsPort" . }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "oncache.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "oncache.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "oncache.selectorLabels" . | nindent 6 }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        {{- toYaml .Values.metrics.networkPolicy.from | nindent 8 }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.metrics.port }}
+{{- end }}

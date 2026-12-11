@@ -85,25 +85,103 @@ helm-template:
 helm-test:
 	command -v "$(HELM)" >/dev/null
 	@set -eu; \
-	rendered="$$(mktemp)"; \
-	rbac_error="$$(mktemp)"; \
-	trap 'rm -f "$$rendered" "$$rbac_error"' EXIT; \
-	"$(HELM)" template oncache "$(CHART_DIR)" \
-		--set config.server.listenAddress=:9191 \
-		--set metrics.port=9191 \
-		--set metrics.enabled=true >"$$rendered"; \
-	grep -Fq 'listenAddress: ":9191"' "$$rendered"; \
-	grep -Fq 'containerPort: 9191' "$$rendered"; \
-	grep -Fq '      port: 9191' "$$rendered"; \
-	grep -Fq 'targetPort: http' "$$rendered"; \
-	"$(HELM)" template oncache "$(CHART_DIR)" \
-		--set 'config.server.listenAddress=[::1]:9191' \
-		--set metrics.port=9191 >/dev/null; \
+		rendered="$$(mktemp)"; \
+		rbac_error="$$(mktemp)"; \
+		observability_error="$$(mktemp)"; \
+		trap 'rm -f "$$rendered" "$$rbac_error" "$$observability_error"' EXIT; \
+		"$(HELM)" template oncache "$(CHART_DIR)" >"$$rendered"; \
+		if grep -Fxq 'kind: Service' "$$rendered"; then \
+			echo "expected metrics Service to be disabled by default"; \
+			exit 1; \
+		fi; \
+		if grep -Fxq 'kind: ServiceMonitor' "$$rendered"; then \
+			echo "expected ServiceMonitor to be disabled by default"; \
+			exit 1; \
+		fi; \
+		if grep -Fxq 'kind: NetworkPolicy' "$$rendered"; then \
+			echo "expected NetworkPolicy to be disabled by default"; \
+			exit 1; \
+		fi; \
+		grep -Fq 'debugState: false' "$$rendered"; \
+		"$(HELM)" template oncache "$(CHART_DIR)" \
+			--set config.server.listenAddress=:9191 \
+			--set metrics.port=9191 \
+			--set metrics.enabled=true \
+			--set metrics.serviceMonitor.port=1-metrics \
+			--set metrics.serviceMonitor.enabled=true \
+			--set metrics.serviceMonitor.scrapeTimeout=10s \
+			--set metrics.networkPolicy.enabled=true >"$$rendered"; \
+		grep -Fq 'listenAddress: ":9191"' "$$rendered"; \
+		grep -Fq 'name: "1-metrics"' "$$rendered"; \
+		grep -Fq 'containerPort: 9191' "$$rendered"; \
+		grep -Fq '      port: 9191' "$$rendered"; \
+		grep -Fq 'targetPort: "1-metrics"' "$$rendered"; \
+		grep -Fq 'path: "/livez"' "$$rendered"; \
+		grep -Fq 'path: "/readyz"' "$$rendered"; \
+		grep -Fq 'initialDelaySeconds: 0' "$$rendered"; \
+		grep -Fq 'successThreshold: 1' "$$rendered"; \
+		grep -Fq 'timeoutSeconds: 2' "$$rendered"; \
+		grep -Fq 'kind: ServiceMonitor' "$$rendered"; \
+		grep -Fq '    - port: "1-metrics"' "$$rendered"; \
+		grep -Fq 'scrapeTimeout: "10s"' "$$rendered"; \
+		grep -Fq 'kind: NetworkPolicy' "$$rendered"; \
+		grep -Fq 'kubernetes.io/metadata.name: monitoring' "$$rendered"; \
+		"$(HELM)" template oncache "$(CHART_DIR)" \
+			--set config.server.listenAddress=:9191 \
+			--set metrics.port=9191 \
+			--set metrics.enabled=true \
+			--set metrics.service.enabled=false >"$$rendered"; \
+		if grep -Fxq 'kind: Service' "$$rendered"; then \
+			echo "expected metrics.service.enabled=false to suppress the Service"; \
+			exit 1; \
+		fi; \
+		if "$(HELM)" template oncache "$(CHART_DIR)" \
+			--set metrics.enabled=true \
+			--set metrics.service.enabled=false \
+			--set metrics.serviceMonitor.enabled=true >"$$observability_error" 2>&1; then \
+			echo "expected ServiceMonitor without a Service to fail Helm rendering"; \
+			exit 1; \
+		fi; \
+		grep -Fq 'metrics.serviceMonitor.enabled requires metrics.service.enabled=true' "$$observability_error"; \
+		if "$(HELM)" template oncache "$(CHART_DIR)" \
+			--set metrics.serviceMonitor.enabled=true \
+			--set metrics.service.enabled=true >"$$observability_error" 2>&1; then \
+			echo "expected ServiceMonitor without Agent metrics to fail Helm rendering"; \
+			exit 1; \
+		fi; \
+		grep -Fq 'metrics.serviceMonitor.enabled requires metrics.enabled=true' "$$observability_error"; \
+		"$(HELM)" template oncache "$(CHART_DIR)" \
+			--set 'config.server.listenAddress=[::1]:9191' \
+			--set metrics.port=9191 >/dev/null; \
 	if "$(HELM)" template oncache "$(CHART_DIR)" \
 		--set config.server.listenAddress=:9191 \
 		--set metrics.port=9090 \
 		--set metrics.enabled=true >/dev/null 2>&1; then \
 		echo "expected mismatched HTTP ports to fail Helm rendering"; \
+		exit 1; \
+	fi; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set metrics.port=0 >/dev/null 2>&1; then \
+		echo "expected metrics.port=0 to fail Helm rendering"; \
+		exit 1; \
+	fi; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set agent.enabled=false \
+		--set metrics.networkPolicy.enabled=true \
+		--set metrics.port=0 >/dev/null 2>&1; then \
+		echo "expected invalid metrics.port to fail when NetworkPolicy is enabled"; \
+		exit 1; \
+	fi; \
+	for invalid_port_name in 1234 HTTP a--b this-port-name-is-too-long; do \
+		if "$(HELM)" template oncache "$(CHART_DIR)" \
+			--set-string "metrics.serviceMonitor.port=$$invalid_port_name" >/dev/null 2>&1; then \
+			echo "expected invalid named port '$$invalid_port_name' to fail Helm rendering"; \
+			exit 1; \
+		fi; \
+	done; \
+	if "$(HELM)" template oncache "$(CHART_DIR)" \
+		--set-string 'metrics.serviceMonitor.port=' >/dev/null 2>&1; then \
+		echo "expected an empty named port to fail Helm rendering"; \
 		exit 1; \
 	fi; \
 	if "$(HELM)" template oncache "$(CHART_DIR)" \
