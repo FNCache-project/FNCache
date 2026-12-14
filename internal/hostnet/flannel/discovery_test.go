@@ -20,11 +20,7 @@ func (f fixture) run(_ context.Context, name string, args ...string) ([]byte, er
 	command := fmt.Sprint(args)
 	switch {
 	case command == "[-j -d link show dev flannel.1]":
-		local := f.local
-		if local == "" {
-			local = "192.0.2.10"
-		}
-		return []byte(fmt.Sprintf(`[{"ifindex":8,"ifname":"flannel.1","mtu":1450,"address":"02:00:00:00:00:02","linkinfo":{"info_kind":%q,"info_data":{"id":%d,"port":%d,"link":"eth0","local":%q}}}]`, f.kind, f.vni, f.port, local)), nil
+		return []byte(fmt.Sprintf(`[{"ifindex":8,"ifname":"flannel.1","mtu":1450,"address":"02:00:00:00:00:02","linkinfo":{"info_kind":%q,"info_data":{"id":%d,"port":%d,"link":"eth0","local":%q}}}]`, f.kind, f.vni, f.port, f.local)), nil
 	case command == "[-j link show dev eth0]":
 		return []byte(`[{"ifindex":2,"ifname":"eth0","mtu":1500,"address":"02:00:00:00:00:01"}]`), nil
 	case command == "[-j addr show dev eth0]":
