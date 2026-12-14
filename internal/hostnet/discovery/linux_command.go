@@ -54,7 +54,7 @@ func validRouteOutput(output []byte) bool {
 func hasReservedTOSConflict(output []byte, markerChain, markerComment string) bool {
 	for _, raw := range strings.Split(string(output), "\n") {
 		line := strings.TrimSpace(raw)
-		if isMarkerRule(line, markerChain, markerComment) {
+		if isConfiguredMarkerIdentity(line, markerChain, markerComment) {
 			continue
 		}
 		if hasReservedTOSRuleValue(line) {
@@ -62,6 +62,14 @@ func hasReservedTOSConflict(output []byte, markerChain, markerComment string) bo
 		}
 	}
 	return false
+}
+
+func isConfiguredMarkerIdentity(line, markerChain, markerComment string) bool {
+	if markerChain == "" || markerComment == "" {
+		return isOncacheMarkerRule(line)
+	}
+	fields := splitRuleFields(line)
+	return markerRuleIdentityFieldsMatch(fields) && fields[1] == markerChain && strings.Trim(fields[5], "\"") == markerComment
 }
 
 func hasReservedTOSRuleValue(line string) bool {
@@ -191,12 +199,16 @@ func isOncacheMarkerRule(line string) bool {
 }
 
 func markerRuleFieldsMatch(fields []string) bool {
+	return markerRuleIdentityFieldsMatch(fields) && strings.EqualFold(fields[17], "0x08/0x08")
+}
+
+func markerRuleIdentityFieldsMatch(fields []string) bool {
 	expected := []string{"-A", "", "-m", "comment", "--comment", "", "-m", "conntrack", "--ctstate", "ESTABLISHED", "-m", "tos", "--tos", "0x04/0x04", "-j", "TOS", "--set-tos", "0x08/0x08"}
 	if len(fields) != len(expected) {
 		return false
 	}
 	for index, want := range expected {
-		if index == 1 || index == 5 {
+		if index == 1 || index == 5 || index == 17 {
 			continue
 		}
 		if !strings.EqualFold(fields[index], want) {

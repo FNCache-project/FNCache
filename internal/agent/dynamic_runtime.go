@@ -330,14 +330,17 @@ func (r *DynamicRuntime) Run(ctx context.Context) (runErr error) {
 		}
 	}
 	if failureErr != nil {
-		var disableErr error
+		var disableErr, recoveryErr error
 		if !stopResult.fastPathDisabled {
 			disableCtx, disableCancel := context.WithTimeout(context.Background(), time.Duration(r.config.Heartbeat.Timeout))
 			disableErr = r.components.control.Disable(disableCtx)
 			disableCancel()
 		}
+		if errors.Is(failureErr, ErrMarkerDrift) && disableErr == nil && shutdownErr == nil {
+			recoveryErr = r.recoverMarkerDrift()
+		}
 		degradedErr := r.transition(context.Background(), reconcile.AgentDegraded)
-		runErr = errors.Join(failureErr, disableErr, degradedErr)
+		runErr = errors.Join(failureErr, disableErr, recoveryErr, degradedErr)
 		r.Status(context.Background())
 	}
 	var closeErr error
@@ -364,6 +367,51 @@ func (r *DynamicRuntime) cleanupOwnedObjects(ctx context.Context) error {
 	}, false)
 	if err != nil {
 		return fmt.Errorf("cleanup owned objects: %w", err)
+	}
+	return nil
+}
+
+func (r *DynamicRuntime) repairMarkerDrift(ctx context.Context) error {
+	if r == nil || r.components == nil || r.components.marker == nil || r.observer == nil || r.markerHealth == nil {
+		return fmt.Errorf("marker drift recovery dependencies are unavailable")
+	}
+	desired, err := r.observer.Desired(ctx)
+	if err != nil {
+		return fmt.Errorf("discover desired state for marker drift recovery: %w", err)
+	}
+	if !desired.Enabled {
+		return fmt.Errorf("marker drift recovery requires an enabled desired state")
+	}
+	if _, err := r.components.marker.EnsureMarker(ctx, desired); err != nil {
+		return fmt.Errorf("ensure marker during drift recovery: %w", err)
+	}
+	if err := r.markerHealth.CheckForPublish(ctx); err != nil {
+		return fmt.Errorf("verify marker after drift recovery: %w", err)
+	}
+	return nil
+}
+
+func (r *DynamicRuntime) recoverMarkerDrift() error {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return recoverMarkerDrift(ctx, r.repairMarkerDrift, r.cleanupOwnedObjects, r.config.Features.CleanupOnShutdown)
+}
+
+func recoverMarkerDrift(ctx context.Context, repair, cleanup func(context.Context) error, cleanupEnabled bool) error {
+	if repair == nil {
+		return fmt.Errorf("marker drift repair function is required")
+	}
+	if err := repair(ctx); err != nil {
+		return fmt.Errorf("repair marker drift: %w", err)
+	}
+	if !cleanupEnabled {
+		return nil
+	}
+	if cleanup == nil {
+		return fmt.Errorf("marker drift cleanup function is required")
+	}
+	if err := cleanup(ctx); err != nil {
+		return fmt.Errorf("cleanup after marker drift: %w", err)
 	}
 	return nil
 }
