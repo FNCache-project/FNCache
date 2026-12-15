@@ -38,18 +38,16 @@ func BuildDesiredState(snapshot Snapshot, base reconcile.DesiredState, localNode
 		}
 		desired.LocalEndpoints[uid] = cloneEndpoint(endpoint)
 	}
-	for _, pod := range snapshot.Pods {
-		if pod.NodeName == "" || pod.NodeName == localNode || pod.HostNetwork || pod.Deleting || !endpoint.IsEndpointPhaseReady(pod.Phase) || !pod.PodIPv4.IsValid() || !pod.PodIPv4.Is4() {
-			continue
+	var err error
+	desired.RemotePods, err = collectRemotePods(snapshot, localNode, func(podIP, nodeIP netip.Addr) error {
+		if existing, ok := desired.RemoteEndpoints[podIP]; ok && existing.NodeIPv4 != nodeIP {
+			return fmt.Errorf("remote PodIP %s maps to multiple NodeIP addresses", podIP)
 		}
-		node, ok := snapshot.Nodes[pod.NodeName]
-		if !ok || !node.InternalIPv4.IsValid() {
-			continue
-		}
-		if existing, ok := desired.RemoteEndpoints[pod.PodIPv4]; ok && existing.NodeIPv4 != node.InternalIPv4 {
-			return reconcile.DesiredState{}, fmt.Errorf("remote PodIP %s maps to multiple NodeIP addresses", pod.PodIPv4)
-		}
-		desired.RemoteEndpoints[pod.PodIPv4] = reconcile.RemoteEndpoint{PodIPv4: pod.PodIPv4, NodeIPv4: node.InternalIPv4}
+		desired.RemoteEndpoints[podIP] = reconcile.RemoteEndpoint{PodIPv4: podIP, NodeIPv4: nodeIP}
+		return nil
+	})
+	if err != nil {
+		return reconcile.DesiredState{}, err
 	}
 	return desired, nil
 }

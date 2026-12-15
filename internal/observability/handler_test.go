@@ -87,3 +87,29 @@ func TestHTTPEndpointsReadPublishedSnapshot(t *testing.T) {
 		t.Fatalf("handler did not read the latest snapshot: %d %s", recorder.Code, recorder.Body.String())
 	}
 }
+
+func TestDebugStateIncludesBoundedRemotePodReportOnly(t *testing.T) {
+	store := NewSnapshotStore(Snapshot{
+		State: reconcile.AgentReady,
+		RemotePods: reconcile.RemotePodReport{
+			Pending: 1,
+			Reasons: map[string]int{reconcile.RemoteReasonNodeMissing: 1},
+			Summary: []reconcile.RemotePodSummary{{UID: "pod-uid", Status: reconcile.RemotePodPending, Reason: reconcile.RemoteReasonNodeMissing}},
+		},
+	})
+	handler, err := NewHandler(HandlerConfig{DebugState: true}, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/debug/state", nil))
+	body := recorder.Body.String()
+	if !strings.Contains(body, `"remotePods"`) || !strings.Contains(body, `"uid":"pod-uid"`) || !strings.Contains(body, reconcile.RemoteReasonNodeMissing) {
+		t.Fatalf("debug report missing remote summary: %s", body)
+	}
+	for _, field := range []string{"podSpec", "spec", "phase", "podIP", "namespace"} {
+		if strings.Contains(body, `"`+field+`"`) {
+			t.Fatalf("debug report exposed Pod field %q: %s", field, body)
+		}
+	}
+}

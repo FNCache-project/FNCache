@@ -7,15 +7,43 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"testing"
 	"time"
 
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/cat-cc-Lcos/FNCache/internal/endpoint"
+	"github.com/cat-cc-Lcos/FNCache/internal/kubernetes"
 	"github.com/cat-cc-Lcos/FNCache/internal/observability"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
+
+func TestStatusPublishesAndClearsRemotePodReport(t *testing.T) {
+	store := kubernetes.NewSnapshotStore()
+	if err := store.UpsertNode(kubernetes.NodeSnapshot{Identity: endpoint.NodeIdentity{Name: "node-a", UID: "node-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertPod(endpoint.PodSnapshot{
+		Identity: endpoint.PodIdentity{Namespace: "default", Name: "remote", UID: "pod-remote"},
+		NodeName: "node-late", PodIPv4: netip.MustParseAddr("10.42.1.2"), Phase: "Running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &DynamicRuntime{config: dynamicTestConfig(), snapshots: observability.NewSnapshotStore(), store: store}
+	first := runtime.Status(context.Background())
+	if first.RemotePods.Pending != 1 || first.RemotePods.Reasons[reconcile.RemoteReasonNodeMissing] != 1 {
+		t.Fatalf("initial remote report = %+v", first.RemotePods)
+	}
+	if err := store.UpsertNode(kubernetes.NodeSnapshot{Identity: endpoint.NodeIdentity{Name: "node-late", UID: "node-late"}, InternalIPv4: netip.MustParseAddr("192.0.2.12")}); err != nil {
+		t.Fatal(err)
+	}
+	second := runtime.Status(context.Background())
+	if second.RemotePods.Pending != 0 || second.RemotePods.Ready != 1 || len(second.RemotePods.Reasons) != 0 {
+		t.Fatalf("recovered remote report = %+v", second.RemotePods)
+	}
+}
 
 func TestStatusPublishesCachedHealthAndDatapathState(t *testing.T) {
 	runtime := &DynamicRuntime{

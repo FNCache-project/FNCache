@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 	"github.com/prometheus/client_golang/prometheus"
 )
 
@@ -59,7 +60,11 @@ func (h *Handler) debug(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	writeJSON(w, http.StatusOK, h.snapshot())
+	snapshot := h.snapshot()
+	writeJSON(w, http.StatusOK, struct {
+		Snapshot
+		RemotePods reconcile.RemotePodReport `json:"remotePods"`
+	}{Snapshot: snapshot, RemotePods: snapshot.RemotePods})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {
