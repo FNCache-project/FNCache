@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/cat-cc-Lcos/FNCache/internal/endpoint"
 )
 
 type LinuxProbe struct {
@@ -242,7 +244,7 @@ func (p *LinuxProbe) checkBTF() ProbeCheck {
 
 func (p *LinuxProbe) checkCRI(ctx context.Context, uri string) ProbeCheck {
 	result := ProbeResult{Required: true, ReasonCode: "CRI_SOCKET_UNAVAILABLE"}
-	path, err := unixSocketPath(uri)
+	path, err := endpoint.ParseUnixSocketPath(uri)
 	if err != nil {
 		result.ReasonCode = "CRI_URI_INVALID"
 		result.Detail = err.Error()
@@ -261,16 +263,4 @@ func (p *LinuxProbe) checkCRI(ctx context.Context, uri string) ProbeCheck {
 
 func (p *LinuxProbe) path(path string) string {
 	return filepath.Join(p.root, strings.TrimPrefix(path, string(filepath.Separator)))
-}
-
-func unixSocketPath(uri string) (string, error) {
-	const prefix = "unix://"
-	if !strings.HasPrefix(uri, prefix) {
-		return "", fmt.Errorf("runtime endpoint must use unix://")
-	}
-	path := strings.TrimPrefix(uri, prefix)
-	if !filepath.IsAbs(path) {
-		return "", fmt.Errorf("runtime socket path must be absolute")
-	}
-	return path, nil
 }

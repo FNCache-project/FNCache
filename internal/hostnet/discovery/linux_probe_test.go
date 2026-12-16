@@ -31,6 +31,27 @@ func TestLinuxProbeReportsBasicCapabilities(t *testing.T) {
 	}
 }
 
+func TestLinuxProbeAcceptsSingleSlashUnixEndpoint(t *testing.T) {
+	probe, request, _, cleanup := probeFixture(t, true, true, true)
+	defer cleanup()
+	request.RuntimeURI = "unix:/run/containerd.sock"
+
+	snapshot, err := probe.Probe(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range snapshot.Checks {
+		if check.Name != "cri" {
+			continue
+		}
+		if !check.Supported {
+			t.Fatalf("single-slash Unix endpoint was rejected: %+v", check)
+		}
+		return
+	}
+	t.Fatal("CRI check was not reported")
+}
+
 func TestLinuxProbeReportsMissingDatapathHelpers(t *testing.T) {
 	for _, missing := range []string{"bpf_redirect", "bpf_skb_load_bytes"} {
 		t.Run(missing, func(t *testing.T) {

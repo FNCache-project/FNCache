@@ -122,10 +122,23 @@ func TestDialContainerdCRIHonorsCallerCancellation(t *testing.T) {
 }
 
 func TestUnixSocketPath(t *testing.T) {
-	if path, err := unixSocketPath("unix:///run/containerd/containerd.sock"); err != nil || path != "/run/containerd/containerd.sock" {
-		t.Fatalf("unexpected socket path: %q err=%v", path, err)
+	tests := []struct {
+		name     string
+		endpoint string
+		want     string
+	}{
+		{name: "unix URI", endpoint: "unix:///run/containerd/containerd.sock", want: "/run/containerd/containerd.sock"},
+		{name: "unix URI with single slash", endpoint: "unix:/run/containerd/containerd.sock", want: "/run/containerd/containerd.sock"},
 	}
-	if _, err := unixSocketPath("tcp://127.0.0.1:1"); err == nil {
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path, err := ParseUnixSocketPath(tc.endpoint)
+			if err != nil || path != tc.want {
+				t.Fatalf("unexpected socket path: %q err=%v", path, err)
+			}
+		})
+	}
+	if _, err := ParseUnixSocketPath("tcp://127.0.0.1:1"); err == nil {
 		t.Fatal("expected non-unix endpoint rejection")
 	}
 }
