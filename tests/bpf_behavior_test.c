@@ -73,10 +73,6 @@ static int check(int condition, const char *message) {
     return condition ? 0 : 1;
 }
 
-static uint32_t ip4(unsigned a, unsigned b, unsigned c, unsigned d) {
-    return htonl((a << 24) | (b << 16) | (c << 8) | d);
-}
-
 static void put16(uint8_t *p, uint16_t value) { memcpy(p, &value, sizeof(value)); }
 static void put32(uint8_t *p, uint32_t value) { memcpy(p, &value, sizeof(value)); }
 
