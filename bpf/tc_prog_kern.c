@@ -263,11 +263,15 @@ int tc_restore(struct __sk_buff *ctx) {
     }
 
     // Only mark traffic from a known remote Pod to a known local endpoint.
+    // The outer source must also match the Pod's registered remote NodeIP.
     // Unknown and unsupported flows must remain untouched for Flannel.
-    if (!bpf_map_lookup_elem(&egressip_cache, &inner_iph->saddr)) {
+    __be32 *nodeip_ =
+        bpf_map_lookup_elem(&egressip_cache, &inner_iph->saddr);
+    if (!nodeip_) {
         oncache_stat_inc(ONCACHE_STAT_RESTORE_EGRESSIP_MISS);
         goto out;
     }
+    if (*nodeip_ != outer_iph->saddr) goto out;
     struct oncache_ingress_v1 *ingressinfo_ =
         bpf_map_lookup_elem(&ingress_cache, &inner_iph->daddr);
     struct oncache_policy_lock_v1 *ingress_lock = oncache_policy_lock_lookup();
