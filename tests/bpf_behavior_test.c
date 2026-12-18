@@ -26,6 +26,7 @@
 #define IP_A ((uint32_t)htonl(0x0a000001U))
 #define IP_B ((uint32_t)htonl(0x0a000002U))
 #define IP_NODE ((uint32_t)htonl(0xc0a80102U))
+#define IP_OTHER_NODE ((uint32_t)htonl(0xc0a80101U))
 #define VXLAN_TEST_PORT 8472U
 #define VXLAN_TEST_VNI 1U
 #define VXLAN_UDP_CSUM_OFF (ETH_HLEN + sizeof(struct iphdr) + offsetof(struct udphdr, check))
@@ -72,10 +73,6 @@ static int check(int condition, const char *message) {
     return condition ? 0 : 1;
 }
 
-static uint32_t ip4(unsigned a, unsigned b, unsigned c, unsigned d) {
-    return htonl((a << 24) | (b << 16) | (c << 8) | d);
-}
-
 static void put16(uint8_t *p, uint16_t value) { memcpy(p, &value, sizeof(value)); }
 static void put32(uint8_t *p, uint32_t value) { memcpy(p, &value, sizeof(value)); }
 
@@ -104,7 +101,8 @@ static size_t plain_packet(uint8_t *p, uint8_t tos, uint8_t proto,
 }
 
 static size_t vxlan_packet(uint8_t *p, uint8_t tos, uint32_t src, uint32_t dst,
-                           uint32_t outer_dst, uint16_t udp_port, uint32_t vni) {
+                           uint32_t outer_src, uint32_t outer_dst,
+                           uint16_t udp_port, uint32_t vni) {
     size_t n = plain_packet(p + 50, tos, IPPROTO_UDP, src, dst);
     memset(p, 0, 50);
     memset(p, 0x33, 6);
@@ -114,7 +112,7 @@ static size_t vxlan_packet(uint8_t *p, uint8_t tos, uint32_t src, uint32_t dst,
     p[14] = 0x45;
     put16(p + 16, htons((uint16_t)(20 + 8 + 8 + 14 + 20 + 20)));
     p[23] = IPPROTO_UDP;
-    put32(p + 26, ip4(192, 168, 1, 1));
+    put32(p + 26, outer_src);
     put32(p + 30, outer_dst);
     put16(p + 34, htons(udp_port));
     put16(p + 36, htons(udp_port));
@@ -322,7 +320,7 @@ static int stats_performance_tests(const char *path) {
 static int malformed_tests(const char *path) {
     struct env e;
     uint8_t packet[PACKET_MAX], output[PACKET_MAX];
-    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                               VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     if (load_env(path, &e) || control(&e, 1, ONCACHE_CONTROL_FLAG_DEBUG_COUNTERS, 0, UINT64_MAX)) return 1;
     const char *vxlan_programs[] = {"tc_init_e", "tc_restore"};
@@ -371,7 +369,7 @@ static int seed_hit(struct env *e, uint32_t current, uint16_t udp_port, uint32_t
     uint8_t outer[PACKET_MAX];
     memset(ingress.dst_mac, 0x55, sizeof(ingress.dst_mac));
     memset(ingress.src_mac, 0x66, sizeof(ingress.src_mac));
-    vxlan_packet(outer, 0, IP_A, IP_B, IP_NODE, udp_port, vni);
+    vxlan_packet(outer, 0, IP_A, IP_B, IP_NODE, IP_NODE, udp_port, vni);
     memcpy(egress.outer_header, outer, sizeof(egress.outer_header));
     memset(device.mac, 0x33, sizeof(device.mac));
     uint32_t node = IP_NODE, source = IP_A, target = IP_B;
@@ -416,7 +414,7 @@ static int nonzero_checksum_fallback_tests(const char *path) {
 static int learn_hit_tests(const char *path) {
     struct env e;
     uint8_t packet[PACKET_MAX], output[PACKET_MAX];
-    size_t len = vxlan_packet(packet, 0x0c, IP_A, IP_B, IP_NODE,
+    size_t len = vxlan_packet(packet, 0x0c, IP_A, IP_B, IP_NODE, IP_NODE,
                               VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX)) return 1;
     uint32_t known_remote = IP_B, known_node = IP_NODE;
@@ -459,7 +457,7 @@ static int learn_hit_tests(const char *path) {
         fprintf(stderr, "FAIL: masq hit\n");
         return 1;
     }
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     int restore_ret = run(program(&e, "tc_restore"), packet, len, IF_IN, output);
     if (restore_ret != TC_ACT_REDIRECT) {
@@ -504,7 +502,7 @@ static int leading_zero_mac_tests(const char *path) {
         fprintf(stderr, "FAIL: masq rejected leading-zero MAC\n");
         return 1;
     }
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_REDIRECT) {
         fprintf(stderr, "FAIL: restore rejected leading-zero MAC\n");
@@ -524,7 +522,7 @@ static int leading_zero_mac_tests(const char *path) {
         fprintf(stderr, "FAIL: all-zero MAC did not preserve masq fallback\n");
         return 1;
     }
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     memcpy(output, packet, sizeof(output));
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
@@ -546,7 +544,7 @@ static int vxlan_validation_tests(const char *path) {
     if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX)) return 1;
     if (bpf_map_update_elem(e.egressip, &known_remote, &known_node, BPF_ANY)) return 1;
 
-    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                               4789, VXLAN_TEST_VNI);
     if (run(program(&e, "tc_init_e"), packet, len, IF_IN, output) != TC_ACT_OK) {
         fprintf(stderr, "FAIL: wrong VXLAN port changed return action\n");
@@ -558,7 +556,7 @@ static int vxlan_validation_tests(const char *path) {
         return 1;
     }
 
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, 2);
     if (run(program(&e, "tc_init_e"), packet, len, IF_IN, output) != TC_ACT_OK ||
         bpf_map_lookup_elem(e.egress, &cache_key, &cached) == 0) {
@@ -567,7 +565,24 @@ static int vxlan_validation_tests(const char *path) {
     }
 
     if (seed_hit(&e, IF_IN, VXLAN_TEST_PORT, VXLAN_TEST_VNI)) return 1;
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, 4789, VXLAN_TEST_VNI);
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
+                       VXLAN_TEST_PORT, VXLAN_TEST_VNI);
+    if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_REDIRECT) {
+        fprintf(stderr, "FAIL: matching VXLAN outer source was not restored\n");
+        return 1;
+    }
+
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_OTHER_NODE, IP_NODE,
+                       VXLAN_TEST_PORT, VXLAN_TEST_VNI);
+    memcpy(output, packet, sizeof(output));
+    if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
+        memcmp(packet, output, len) != 0) {
+        fprintf(stderr, "FAIL: mismatched VXLAN outer source was restored\n");
+        return 1;
+    }
+
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
+                       4789, VXLAN_TEST_VNI);
     memcpy(output, packet, sizeof(output));
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
         memcmp(packet, output, len) != 0) {
@@ -575,7 +590,8 @@ static int vxlan_validation_tests(const char *path) {
         return 1;
     }
 
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, VXLAN_TEST_PORT, 2);
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
+                       VXLAN_TEST_PORT, 2);
     memcpy(output, packet, sizeof(output));
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
         memcmp(packet, output, len) != 0) {
@@ -609,7 +625,7 @@ static int ready_race(const char *path) {
     uint32_t known_remote = IP_B, known_node = IP_NODE;
     if (bpf_map_update_elem(e.egressip, &known_remote, &known_node, BPF_ANY)) return 1;
     uint8_t egress[PACKET_MAX], ingress[PACKET_MAX];
-    size_t elen = vxlan_packet(egress, 0x0c, IP_A, IP_B, IP_NODE,
+    size_t elen = vxlan_packet(egress, 0x0c, IP_A, IP_B, IP_NODE, IP_NODE,
                                VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     size_t ilen = plain_packet(ingress, 0x0c, IPPROTO_UDP, IP_B, IP_A);
     put16(ingress + 34, htons(4321));
@@ -732,7 +748,7 @@ static int ingress_cache_race(const char *path) {
             arg->len = plain_packet(arg->packet, 0x0c, IPPROTO_UDP,
                                     IP_A, IP_B);
         } else {
-            arg->len = vxlan_packet(arg->packet, 0, IP_B, IP_A, IP_NODE,
+            arg->len = vxlan_packet(arg->packet, 0, IP_B, IP_A, IP_NODE, IP_NODE,
                                      VXLAN_TEST_PORT, VXLAN_TEST_VNI);
             put16(arg->packet + 84, htons(4321));
             put16(arg->packet + 86, htons(1234));
