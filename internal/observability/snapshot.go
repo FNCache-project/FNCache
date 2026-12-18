@@ -41,7 +41,8 @@ type Snapshot struct {
 	QueueDepth      int                  `json:"queueDepth"`
 	KnownLinks      int                  `json:"knownLinks"`
 
-	Conditions map[ConditionType]bool `json:"-"`
+	Conditions map[ConditionType]bool    `json:"-"`
+	RemotePods reconcile.RemotePodReport `json:"-"`
 }
 
 // Condition reports a condition, falling back to the legacy flattened field
@@ -111,6 +112,7 @@ func (s *SnapshotStore) Snapshot() Snapshot {
 }
 
 func normalizeSnapshot(snapshot Snapshot) Snapshot {
+	snapshot.RemotePods = cloneRemotePodReport(snapshot.RemotePods)
 	conditions := cloneConditions(snapshot.Conditions)
 	if conditions == nil {
 		conditions = make(map[ConditionType]bool, 3)
@@ -134,7 +136,20 @@ func normalizeSnapshot(snapshot Snapshot) Snapshot {
 
 func cloneSnapshot(snapshot Snapshot) Snapshot {
 	snapshot.Conditions = cloneConditions(snapshot.Conditions)
+	snapshot.RemotePods = cloneRemotePodReport(snapshot.RemotePods)
 	return snapshot
+}
+
+func cloneRemotePodReport(report reconcile.RemotePodReport) reconcile.RemotePodReport {
+	if report.Reasons != nil {
+		reasons := make(map[string]int, len(report.Reasons))
+		for reason, count := range report.Reasons {
+			reasons[reason] = count
+		}
+		report.Reasons = reasons
+	}
+	report.Summary = append([]reconcile.RemotePodSummary(nil), report.Summary...)
+	return report
 }
 
 func cloneConditions(conditions map[ConditionType]bool) map[ConditionType]bool {

@@ -64,6 +64,56 @@ type RemoteEndpoint struct {
 	NodeIPv4 netip.Addr
 }
 
+type RemotePodStatus string
+
+const (
+	RemotePodReady   RemotePodStatus = "ready"
+	RemotePodSkipped RemotePodStatus = "skipped"
+	RemotePodPending RemotePodStatus = "pending"
+)
+
+const (
+	RemoteReasonNodeUnassigned        = "NODE_UNASSIGNED"
+	RemoteReasonHostNetwork           = "HOST_NETWORK"
+	RemoteReasonPodDeleting           = "POD_DELETING"
+	RemoteReasonPhaseTerminal         = "PHASE_TERMINAL"
+	RemoteReasonPhaseNotReady         = "PHASE_NOT_READY"
+	RemoteReasonPodIPMissing          = "POD_IP_MISSING"
+	RemoteReasonNodeMissing           = "NODE_MISSING"
+	RemoteReasonNodeInternalIPMissing = "NODE_INTERNAL_IP_MISSING"
+)
+
+// ReasonRemote* aliases follow the reconcile package's existing reason naming
+// convention while keeping the report's wire values stable.
+const (
+	ReasonRemoteNodeUnassigned        = RemoteReasonNodeUnassigned
+	ReasonRemoteHostNetwork           = RemoteReasonHostNetwork
+	ReasonRemotePodDeleting           = RemoteReasonPodDeleting
+	ReasonRemotePhaseTerminal         = RemoteReasonPhaseTerminal
+	ReasonRemotePhaseNotReady         = RemoteReasonPhaseNotReady
+	ReasonRemotePodIPMissing          = RemoteReasonPodIPMissing
+	ReasonRemoteNodeMissing           = RemoteReasonNodeMissing
+	ReasonRemoteNodeInternalIPMissing = RemoteReasonNodeInternalIPMissing
+)
+
+// RemotePodSummary contains only the identity and disposition needed for debugging.
+type RemotePodSummary struct {
+	UID    string          `json:"uid"`
+	Status RemotePodStatus `json:"status"`
+	Reason string          `json:"reason"`
+}
+
+// RemotePodReport describes the current snapshot; Summary is a bounded UID
+// sample of skipped and pending Pods, ordered by UID.
+type RemotePodReport struct {
+	Ready   int                `json:"ready"`
+	Skipped int                `json:"skipped"`
+	Pending int                `json:"pending"`
+	Reasons map[string]int     `json:"reasons"`
+	Summary []RemotePodSummary `json:"summary,omitempty"`
+	Omitted int                `json:"omitted,omitempty"`
+}
+
 type FlannelState struct {
 	BackendType     string
 	VXLANLink       endpoint.LinkIdentity
@@ -104,6 +154,7 @@ type DesiredState struct {
 	LocalEndpoints      map[string]endpoint.Endpoint
 	EndpointScanSkipped map[string]string
 	RemoteEndpoints     map[netip.Addr]RemoteEndpoint
+	RemotePods          RemotePodReport
 	Datapath            DatapathSpec
 	Marker              MarkerRuleExpectation
 }

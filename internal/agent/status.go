@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/cat-cc-Lcos/FNCache/internal/kubernetes"
 	"github.com/cat-cc-Lcos/FNCache/internal/observability"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
@@ -29,6 +30,9 @@ func (r *DynamicRuntime) Status(ctx context.Context) observability.Snapshot {
 	}
 	if r.observer != nil {
 		snapshot.KnownLinks = len(r.observer.KnownLinks())
+	}
+	if r.store != nil {
+		snapshot.RemotePods = kubernetes.ReportRemotePods(r.store.Snapshot(), r.config.NodeName)
 	}
 
 	if r.healthEpoch != nil && snapshot.State == reconcile.AgentReady {

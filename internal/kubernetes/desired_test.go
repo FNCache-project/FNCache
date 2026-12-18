@@ -1,7 +1,9 @@
 package kubernetes
 
 import (
+	"fmt"
 	"net/netip"
+	"reflect"
 	"testing"
 	"time"
 
@@ -156,5 +158,131 @@ func TestBuildDesiredStateSkipsRemotePodWithoutNodeIP(t *testing.T) {
 	}
 	if len(desired.RemoteEndpoints) != 0 {
 		t.Fatalf("unready remote mapping was generated: %#v", desired.RemoteEndpoints)
+	}
+}
+
+func TestBuildDesiredStateReportsRemoteEligibilityByUID(t *testing.T) {
+	ip := netip.MustParseAddr("10.42.1.2")
+	snapshot := Snapshot{
+		Nodes: map[string]NodeSnapshot{
+			"node-a":          {Identity: endpoint.NodeIdentity{Name: "node-a", UID: "node-a"}},
+			"node-ip-missing": {Identity: endpoint.NodeIdentity{Name: "node-ip-missing", UID: "node-ip-missing"}},
+		},
+		Pods: map[string]endpoint.PodSnapshot{},
+	}
+	add := func(uid, node string, phase string, podIP netip.Addr) {
+		pod := desiredPod(uid, node, podIP)
+		pod.Phase = phase
+		snapshot.Pods[uid] = pod
+	}
+	add("uid-ready", "node-ready", "Running", ip)
+	add("uid-node-missing", "node-missing", "Running", ip)
+	add("uid-node-ip-missing", "node-ip-missing", "Running", ip)
+	add("uid-ip-missing", "node-ready", "Running", netip.Addr{})
+	add("uid-phase", "node-ready", "Pending", ip)
+	add("uid-unassigned", "", "Pending", netip.Addr{})
+	deleting := desiredPod("uid-deleting", "node-ready", ip)
+	deleting.Deleting = true
+	snapshot.Pods[deleting.Identity.UID] = deleting
+	hostNetwork := desiredPod("uid-host-network", "node-ready", ip)
+	hostNetwork.HostNetwork = true
+	snapshot.Pods[hostNetwork.Identity.UID] = hostNetwork
+	terminal := desiredPod("uid-terminal", "node-ready", ip)
+	terminal.Phase = "Succeeded"
+	snapshot.Pods[terminal.Identity.UID] = terminal
+	snapshot.Nodes["node-ready"] = NodeSnapshot{Identity: endpoint.NodeIdentity{Name: "node-ready", UID: "node-ready"}, InternalIPv4: netip.MustParseAddr("192.0.2.11")}
+
+	desired, err := BuildDesiredState(snapshot, reconcile.DesiredState{}, "node-a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(desired.RemoteEndpoints) != 1 || desired.RemotePods.Ready != 1 || desired.RemotePods.Pending != 5 || desired.RemotePods.Skipped != 3 {
+		t.Fatalf("unexpected remote report/map: report=%+v map=%#v", desired.RemotePods, desired.RemoteEndpoints)
+	}
+	wantReasons := map[string]int{
+		reconcile.RemoteReasonNodeMissing:           1,
+		reconcile.RemoteReasonNodeInternalIPMissing: 1,
+		reconcile.RemoteReasonPodIPMissing:          1,
+		reconcile.RemoteReasonPhaseNotReady:         1,
+		reconcile.RemoteReasonNodeUnassigned:        1,
+		reconcile.RemoteReasonPodDeleting:           1,
+		reconcile.RemoteReasonHostNetwork:           1,
+		reconcile.RemoteReasonPhaseTerminal:         1,
+	}
+	if !reflect.DeepEqual(desired.RemotePods.Reasons, wantReasons) {
+		t.Fatalf("remote reason counts = %#v, want %#v", desired.RemotePods.Reasons, wantReasons)
+	}
+	for index, summary := range desired.RemotePods.Summary {
+		if index > 0 && desired.RemotePods.Summary[index-1].UID >= summary.UID {
+			t.Fatalf("remote summary is not UID sorted: %+v", desired.RemotePods.Summary)
+		}
+	}
+	if desired.RemotePods.Summary[0].UID != "uid-deleting" || desired.RemotePods.Summary[len(desired.RemotePods.Summary)-1].UID != "uid-unassigned" {
+		t.Fatalf("unexpected UID summary order: %+v", desired.RemotePods.Summary)
+	}
+}
+
+func TestBuildDesiredStateRemotePodRecoveryClearsPendingAndAddsMap(t *testing.T) {
+	remoteIP := netip.MustParseAddr("10.42.1.2")
+	snapshot := Snapshot{
+		Nodes: map[string]NodeSnapshot{
+			"node-a": {Identity: endpoint.NodeIdentity{Name: "node-a", UID: "node-a"}},
+		},
+		Pods: map[string]endpoint.PodSnapshot{"pod-remote": desiredPod("pod-remote", "node-late", remoteIP)},
+	}
+	first, err := BuildDesiredState(snapshot, reconcile.DesiredState{}, "node-a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.RemotePods.Pending != 1 || len(first.RemoteEndpoints) != 0 || first.RemotePods.Reasons[reconcile.RemoteReasonNodeMissing] != 1 {
+		t.Fatalf("missing-node state = report=%+v map=%#v", first.RemotePods, first.RemoteEndpoints)
+	}
+	snapshot.Nodes["node-late"] = NodeSnapshot{Identity: endpoint.NodeIdentity{Name: "node-late", UID: "node-late"}, InternalIPv4: netip.MustParseAddr("192.0.2.12")}
+	second, err := BuildDesiredState(snapshot, first, "node-a", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.RemotePods.Pending != 0 || second.RemotePods.Ready != 1 || len(second.RemotePods.Reasons) != 0 {
+		t.Fatalf("recovered state retained pending report: report=%+v", second.RemotePods)
+	}
+	if got := second.RemoteEndpoints[remoteIP]; got.NodeIPv4 != netip.MustParseAddr("192.0.2.12") {
+		t.Fatalf("recovered map = %#v", second.RemoteEndpoints)
+	}
+}
+
+func TestBuildDesiredStateRejectsConflictingRemotePodIP(t *testing.T) {
+	ip := netip.MustParseAddr("10.42.1.2")
+	snapshot := Snapshot{
+		Nodes: map[string]NodeSnapshot{
+			"node-a": {Identity: endpoint.NodeIdentity{Name: "node-a", UID: "node-a"}},
+			"node-b": {Identity: endpoint.NodeIdentity{Name: "node-b", UID: "node-b"}, InternalIPv4: netip.MustParseAddr("192.0.2.11")},
+			"node-c": {Identity: endpoint.NodeIdentity{Name: "node-c", UID: "node-c"}, InternalIPv4: netip.MustParseAddr("192.0.2.12")},
+		},
+		Pods: map[string]endpoint.PodSnapshot{
+			"uid-a": desiredPod("uid-a", "node-b", ip),
+			"uid-b": desiredPod("uid-b", "node-c", ip),
+		},
+	}
+	if _, err := BuildDesiredState(snapshot, reconcile.DesiredState{}, "node-a", nil); err == nil {
+		t.Fatal("conflicting remote PodIP was accepted")
+	}
+}
+
+func TestReportRemotePodsBoundsUIDSummary(t *testing.T) {
+	snapshot := Snapshot{Pods: make(map[string]endpoint.PodSnapshot)}
+	for index := 0; index < maxRemotePodSummary+3; index++ {
+		uid := fmt.Sprintf("uid-%02d", index)
+		pod := desiredPod(uid, "node-missing", netip.MustParseAddr("10.42.1.2"))
+		snapshot.Pods[uid] = pod
+	}
+	report := ReportRemotePods(snapshot, "node-a")
+	if report.Pending != maxRemotePodSummary+3 || len(report.Summary) != maxRemotePodSummary || report.Omitted != 3 {
+		t.Fatalf("bounded report = %+v", report)
+	}
+	for index, summary := range report.Summary {
+		want := fmt.Sprintf("uid-%02d", index)
+		if summary.UID != want {
+			t.Fatalf("summary[%d] = %+v, want UID %q", index, summary, want)
+		}
 	}
 }

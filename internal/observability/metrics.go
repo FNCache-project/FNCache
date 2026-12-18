@@ -27,6 +27,7 @@ const (
 	metricHeartbeatFresh         = "oncache_heartbeat_fresh"
 	metricAgentReady             = "oncache_agent_ready"
 	metricAgentReadyReason       = "oncache_agent_ready_reason"
+	metricRemotePods             = "oncache_remote_pods"
 	metricBuildInfo              = "oncache_build_info"
 	metricAgentStateHelp         = "Current agent lifecycle state as a one-hot gauge (unitless)."
 	metricDatapathEnabledHelp    = "Whether the datapath is enabled, with 1 for enabled and 0 for disabled (unitless)."
@@ -36,8 +37,24 @@ const (
 	metricHeartbeatFreshHelp     = "Whether the datapath heartbeat is fresh, with 1 for fresh and 0 for stale (unitless)."
 	metricAgentReadyHelp         = "Whether the agent is ready, with 1 for ready and 0 for not ready (unitless)."
 	metricAgentReadyReasonHelp   = "Current agent readiness reason as a one-hot gauge (unitless)."
+	metricRemotePodsHelp         = "Remote Pods in the current Kubernetes snapshot by disposition and reason (unit: Pods)."
 	metricBuildInfoHelp          = "Build information for the agent (unitless)."
 )
+
+var remotePodMetricSeries = []struct {
+	status reconcile.RemotePodStatus
+	reason string
+}{
+	{reconcile.RemotePodReady, "NONE"},
+	{reconcile.RemotePodSkipped, reconcile.RemoteReasonHostNetwork},
+	{reconcile.RemotePodSkipped, reconcile.RemoteReasonPodDeleting},
+	{reconcile.RemotePodSkipped, reconcile.RemoteReasonPhaseTerminal},
+	{reconcile.RemotePodPending, reconcile.RemoteReasonNodeUnassigned},
+	{reconcile.RemotePodPending, reconcile.RemoteReasonPhaseNotReady},
+	{reconcile.RemotePodPending, reconcile.RemoteReasonPodIPMissing},
+	{reconcile.RemotePodPending, reconcile.RemoteReasonNodeMissing},
+	{reconcile.RemotePodPending, reconcile.RemoteReasonNodeInternalIPMissing},
+}
 
 var metricStates = []reconcile.AgentState{
 	reconcile.AgentBootstrapping,
@@ -105,6 +122,7 @@ type snapshotCollector struct {
 	heartbeatFresh     *prometheus.Desc
 	agentReady         *prometheus.Desc
 	agentReadyReason   *prometheus.Desc
+	remotePods         *prometheus.Desc
 	buildInfo          *prometheus.Desc
 }
 
@@ -171,6 +189,9 @@ func newSnapshotCollector(snapshot func() Snapshot, build buildInfo) *snapshotCo
 		agentReadyReason: prometheus.NewDesc(
 			metricAgentReadyReason, metricAgentReadyReasonHelp, []string{"reason"}, nil,
 		),
+		remotePods: prometheus.NewDesc(
+			metricRemotePods, metricRemotePodsHelp, []string{"status", "reason"}, nil,
+		),
 		buildInfo: prometheus.NewDesc(
 			metricBuildInfo, metricBuildInfoHelp, []string{"version", "revision", "go_version"}, nil,
 		),
@@ -186,6 +207,7 @@ func (c *snapshotCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- c.heartbeatFresh
 	ch <- c.agentReady
 	ch <- c.agentReadyReason
+	ch <- c.remotePods
 	ch <- c.buildInfo
 }
 
@@ -212,6 +234,13 @@ func (c *snapshotCollector) Collect(ch chan<- prometheus.Metric) {
 			value = 1
 		}
 		ch <- prometheus.MustNewConstMetric(c.agentReadyReason, prometheus.GaugeValue, value, reason)
+	}
+	for _, series := range remotePodMetricSeries {
+		count := snapshot.RemotePods.Reasons[series.reason]
+		if series.status == reconcile.RemotePodReady {
+			count = snapshot.RemotePods.Ready
+		}
+		ch <- prometheus.MustNewConstMetric(c.remotePods, prometheus.GaugeValue, float64(count), string(series.status), series.reason)
 	}
 	ch <- prometheus.MustNewConstMetric(c.buildInfo, prometheus.GaugeValue, 1, c.build.version, c.build.revision, c.build.goVersion)
 }
