@@ -52,16 +52,31 @@ func validRouteOutput(output []byte) bool {
 }
 
 func hasReservedTOSConflict(output []byte, markerChain, markerComment string) bool {
+	configuredMarkerCount := 0
 	for _, raw := range strings.Split(string(output), "\n") {
 		line := strings.TrimSpace(raw)
-		if isConfiguredMarkerIdentity(line, markerChain, markerComment) {
+		if markerChain != "" && markerComment != "" && hasConfiguredMarkerIdentity(line, markerChain, markerComment) {
+			configuredMarkerCount++
+			if !isConfiguredMarkerIdentity(line, markerChain, markerComment) {
+				return true
+			}
+			continue
+		}
+		if (markerChain == "" || markerComment == "") && isOncacheMarkerRule(line) {
 			continue
 		}
 		if hasReservedTOSRuleValue(line) {
 			return true
 		}
 	}
-	return false
+	return configuredMarkerCount > 1
+}
+
+func hasConfiguredMarkerIdentity(line, markerChain, markerComment string) bool {
+	fields := splitRuleFields(line)
+	return len(fields) >= 6 && fields[0] == "-A" && fields[1] == markerChain &&
+		fields[2] == "-m" && fields[3] == "comment" && fields[4] == "--comment" &&
+		strings.Trim(fields[5], "\"") == markerComment
 }
 
 func isConfiguredMarkerIdentity(line, markerChain, markerComment string) bool {
@@ -69,7 +84,7 @@ func isConfiguredMarkerIdentity(line, markerChain, markerComment string) bool {
 		return isOncacheMarkerRule(line)
 	}
 	fields := splitRuleFields(line)
-	return markerRuleIdentityFieldsMatch(fields) && fields[1] == markerChain && strings.Trim(fields[5], "\"") == markerComment
+	return hasConfiguredMarkerIdentity(line, markerChain, markerComment) && markerRuleIdentityFieldsMatch(fields)
 }
 
 func hasReservedTOSRuleValue(line string) bool {
