@@ -101,6 +101,21 @@ func (dynamicRuntimeEnsurers) EnsureBase(context.Context, reconcile.DesiredState
 	return true, nil
 }
 
+type dynamicRuntimeRepairMarker struct {
+	drift *atomic.Bool
+	calls *atomic.Int32
+}
+
+func (m dynamicRuntimeRepairMarker) EnsureMarker(context.Context, reconcile.DesiredState) (bool, error) {
+	if m.calls != nil {
+		m.calls.Add(1)
+	}
+	if m.drift != nil {
+		m.drift.Store(false)
+	}
+	return true, nil
+}
+
 type dynamicRuntimeCommitter struct{}
 
 func (dynamicRuntimeCommitter) Commit(context.Context, reconcile.OwnershipState) error { return nil }
@@ -988,9 +1003,12 @@ func TestDynamicRuntimeDegradesWhenMarkerRuleDrifts(t *testing.T) {
 	cfg.Health.Interval = config.Duration(10 * time.Millisecond)
 	cfg.Kube.MaxStaleness = config.Duration(30 * time.Millisecond)
 	var drift atomic.Bool
+	var repairs atomic.Int32
 	sources := controlplane.Sources{Preflight: dynamicObserverPreflight{}, Flannel: dynamicObserverFlannel{}, Endpoints: dynamicObserverEndpoints{}, Pins: dynamicRuntimePins{}, TC: dynamicRuntimeTC{}, Rules: dynamicRuntimeMarkerHealth{drift: &drift}}
 	factory := func(context.Context, datapathComponentConfig) (*datapathComponents, error) {
-		return dynamicRuntimeComponents(t, sources, control, &events, nil), nil
+		components := dynamicRuntimeComponents(t, sources, control, &events, nil)
+		components.marker = dynamicRuntimeRepairMarker{drift: &drift, calls: &repairs}
+		return components, nil
 	}
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node-a", UID: types.UID("node-a")}}
 	runtime, err := newDynamicRuntimeWithFactory(cfg, fake.NewSimpleClientset(node), factory)
@@ -1006,6 +1024,7 @@ func TestDynamicRuntimeDegradesWhenMarkerRuleDrifts(t *testing.T) {
 	if runtime.AgentState() != reconcile.AgentReady {
 		t.Fatalf("agent state = %s, want %s", runtime.AgentState(), reconcile.AgentReady)
 	}
+	repairsBeforeDrift := repairs.Load()
 	drift.Store(true)
 	select {
 	case err := <-done:
@@ -1020,6 +1039,39 @@ func TestDynamicRuntimeDegradesWhenMarkerRuleDrifts(t *testing.T) {
 	}
 	if len(events) == 0 || events[len(events)-1] != "disable" {
 		t.Fatalf("marker drift did not disable fast path: events=%v", events)
+	}
+	if repairs.Load() <= repairsBeforeDrift {
+		t.Fatalf("marker drift did not attempt marker repair: before=%d after=%d", repairsBeforeDrift, repairs.Load())
+	}
+}
+
+func TestRecoverMarkerDriftCleansOnlyAfterRepair(t *testing.T) {
+	events := []string{}
+	repair := func(context.Context) error {
+		events = append(events, "repair")
+		return nil
+	}
+	cleanup := func(context.Context) error {
+		events = append(events, "cleanup")
+		return nil
+	}
+	if err := recoverMarkerDrift(context.Background(), repair, cleanup, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := fmt.Sprint(events), "[repair cleanup]"; got != want {
+		t.Fatalf("events = %s, want %s", got, want)
+	}
+
+	events = nil
+	repairErr := errors.New("ownership unproven")
+	if err := recoverMarkerDrift(context.Background(), func(context.Context) error {
+		events = append(events, "repair")
+		return repairErr
+	}, cleanup, true); !errors.Is(err, repairErr) {
+		t.Fatalf("error = %v, want %v", err, repairErr)
+	}
+	if got, want := fmt.Sprint(events), "[repair]"; got != want {
+		t.Fatalf("failed-repair events = %s, want %s", got, want)
 	}
 }
 

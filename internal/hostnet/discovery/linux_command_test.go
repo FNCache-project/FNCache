@@ -115,8 +115,20 @@ func TestLinuxConflictParsers(t *testing.T) {
 		t.Fatal("marker with RELATED state was not treated as a TOS conflict")
 	}
 	drifted := []byte(`-A FNCACHE -m comment --comment "fncache:marker" -m conntrack --ctstate ESTABLISHED -m tos --tos 0x04/0x04 -j TOS --set-tos 0x01/0x01`)
-	if !hasReservedTOSConflict(drifted, "FNCACHE", "fncache:marker") {
-		t.Fatal("drifted custom marker was not treated as a TOS conflict")
+	if hasReservedTOSConflict(drifted, "FNCACHE", "fncache:marker") {
+		t.Fatal("drifted configured marker was treated as a TOS conflict")
+	}
+	if !hasReservedTOSConflict(drifted, "OTHER", "other") {
+		t.Fatal("drifted marker with a different configured identity was not treated as a TOS conflict")
+	}
+	duplicate := append(append([]byte{}, custom...), '\n')
+	duplicate = append(duplicate, custom...)
+	if !hasReservedTOSConflict(duplicate, "FNCACHE", "fncache:marker") {
+		t.Fatal("duplicate configured markers were not treated as a TOS conflict")
+	}
+	nonRepairable := []byte(`-A FNCACHE -m comment --comment "fncache:marker" -j ACCEPT`)
+	if !hasReservedTOSConflict(nonRepairable, "FNCACHE", "fncache:marker") {
+		t.Fatal("non-repairable configured marker was not treated as a TOS conflict")
 	}
 }
 

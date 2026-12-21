@@ -28,6 +28,7 @@ type markerRuleMatch struct {
 	state          reconcile.RuleState
 	line           string
 	lineNumber     int
+	chainRuleCount int
 	hookLineNumber int
 	hookRuleCount  int
 	chainExists    bool
@@ -74,6 +75,9 @@ func (m *MarkerRuleManager) Ensure(ctx context.Context, spec MarkerRuleSpec) (re
 
 	changed := false
 	if match.found {
+		if !isRepairableMarkerRule(match.line, spec) {
+			return reconcile.RuleState{}, false, markerConflict("existing marker rule is not canonical or repairable")
+		}
 		if match.line != desiredLine {
 			args := append([]string{"-t", "mangle", "-R", spec.Chain, strconv.Itoa(match.lineNumber)}, markerRuleArgs(spec)...)
 			if _, err := m.run(ctx, "iptables-nft", args...); err != nil {
@@ -180,7 +184,7 @@ func readMarkerRule(ctx context.Context, run CommandRunner, spec MarkerRuleSpec)
 		}
 		chain := fields[1]
 		if chain == spec.Chain {
-			match.lineNumber++
+			match.chainRuleCount++
 		}
 		if chain == markerHookChain {
 			match.hookRuleCount++
@@ -209,6 +213,7 @@ func readMarkerRule(ctx context.Context, run CommandRunner, spec MarkerRuleSpec)
 		}
 		match.found = true
 		match.line = line
+		match.lineNumber = match.chainRuleCount
 		match.state.Fingerprint = ruleFingerprint(line)
 	}
 	match.state.Present = match.found && match.hookFound
@@ -236,6 +241,23 @@ func markerRuleLine(spec MarkerRuleSpec) string {
 		}
 	}
 	return strings.Join(append([]string{"-A", spec.Chain}, args...), " ")
+}
+
+func isRepairableMarkerRule(line string, spec MarkerRuleSpec) bool {
+	fields := strings.Fields(line)
+	expected := strings.Fields(markerRuleLine(spec))
+	if len(fields) != len(expected) {
+		return false
+	}
+	for index, want := range expected {
+		if index == 1 || index == 5 || index == 17 {
+			continue
+		}
+		if !strings.EqualFold(fields[index], want) {
+			return false
+		}
+	}
+	return true
 }
 
 func markerSpecFromOwned(owned reconcile.OwnedRule) (MarkerRuleSpec, error) {
