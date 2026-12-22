@@ -2,5 +2,5 @@ apiVersion: v2
 name: oncache
 description: ONCache node agent for controlled Kubernetes/K3s Flannel VXLAN clusters
 type: application
-version: 0.4.5
-appVersion: "v0.4.5"
+version: 0.4.6
+appVersion: "v0.4.6"
