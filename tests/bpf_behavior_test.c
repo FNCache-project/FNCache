@@ -432,14 +432,28 @@ static int learn_hit_tests(const char *path) {
                 policy_rc, egressip_rc, action.egress_ready);
         return 1;
     }
-    len = plain_packet(packet, 0x0c, IPPROTO_UDP, IP_B, IP_A);
+    len = plain_packet(packet, 0, IPPROTO_UDP, IP_B, IP_A);
     struct oncache_ingress_v1 ingress = {.ifindex = IF_OUT};
     memset(ingress.dst_mac, 0x55, sizeof(ingress.dst_mac));
     memset(ingress.src_mac, 0x66, sizeof(ingress.src_mac));
     uint32_t local = IP_A;
+    static const uint8_t forged_dst[ETH_ALEN] =
+        {0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
+    static const uint8_t forged_src[ETH_ALEN] =
+        {0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb};
+    memcpy(packet, forged_dst, ETH_ALEN);
+    memcpy(packet + ETH_ALEN, forged_src, ETH_ALEN);
     if (bpf_map_update_elem(e.ingress, &local, &ingress, BPF_ANY) ||
         run(program(&e, "tc_init_in"), packet, len, IF_IN, output) != TC_ACT_OK) {
         fprintf(stderr, "FAIL: ingress learning\n");
+        return 1;
+    }
+    struct oncache_ingress_v1 learned = {};
+    if (bpf_map_lookup_elem(e.ingress, &local, &learned) ||
+        learned.ifindex != IF_OUT ||
+        memcmp(learned.dst_mac, ingress.dst_mac, ETH_ALEN) ||
+        memcmp(learned.src_mac, ingress.src_mac, ETH_ALEN)) {
+        fprintf(stderr, "FAIL: unmarked known-source frame changed ingress MAC cache\n");
         return 1;
     }
     len = plain_packet(packet, 0xa0, IPPROTO_UDP, IP_A, IP_B);
@@ -474,25 +488,34 @@ static int leading_zero_mac_tests(const char *path) {
     if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX) ||
         seed_hit(&e, IF_IN, VXLAN_TEST_PORT, VXLAN_TEST_VNI)) return 1;
 
+    uint32_t keys[] = {IP_A, IP_B};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        struct oncache_ingress_v1 ingress = {};
+        if (bpf_map_lookup_elem(e.ingress, &keys[i], &ingress)) return 1;
+        ingress.dst_mac[0] = 0;
+        ingress.src_mac[0] = 0;
+        if (bpf_map_update_elem(e.ingress, &keys[i], &ingress, BPF_ANY)) return 1;
+    }
+
     size_t len = plain_packet(packet, 0x0c, IPPROTO_UDP, IP_B, IP_A);
     packet[6] = 0;
     if (run(program(&e, "tc_init_in"), packet, len, IF_IN, output) != TC_ACT_OK) {
-        fprintf(stderr, "FAIL: leading-zero ingress learning for tc_masq\n");
+        fprintf(stderr, "FAIL: leading-zero ingress validation for tc_masq\n");
         return 1;
     }
     len = plain_packet(packet, 0x0c, IPPROTO_UDP, IP_A, IP_B);
     packet[6] = 0;
     if (run(program(&e, "tc_init_in"), packet, len, IF_IN, output) != TC_ACT_OK) {
-        fprintf(stderr, "FAIL: leading-zero ingress learning for tc_restore\n");
+        fprintf(stderr, "FAIL: leading-zero ingress validation for tc_restore\n");
         return 1;
     }
 
-    uint32_t keys[] = {IP_A, IP_B};
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         struct oncache_ingress_v1 ingress = {};
         if (bpf_map_lookup_elem(e.ingress, &keys[i], &ingress) ||
-            ingress.src_mac[0] != 0 || ingress.src_mac[1] == 0) {
-            fprintf(stderr, "FAIL: leading-zero MAC was not learned\n");
+            ingress.dst_mac[0] != 0 || ingress.dst_mac[1] != 0x55 ||
+            ingress.src_mac[0] != 0 || ingress.src_mac[1] != 0x66) {
+            fprintf(stderr, "FAIL: leading-zero endpoint MAC changed during ingress\n");
             return 1;
         }
     }
@@ -755,7 +778,7 @@ static int ingress_cache_race(const char *path) {
         }
         arg->ifindex = IF_IN;
         arg->pairs = pairs;
-        arg->pair_count = sizeof(pairs) / sizeof(pairs[0]);
+        arg->pair_count = 1;
         arg->start = &start;
         arg->mode = i & 1 ? INGRESS_RACE_MASQ_READER :
                              INGRESS_RACE_RESTORE_READER;
@@ -788,8 +811,8 @@ static int ingress_cache_race(const char *path) {
     memcpy(final_mac, final.dst_mac, ETH_ALEN);
     memcpy(final_mac + ETH_ALEN, final.src_mac, ETH_ALEN);
     failed |= check(final.ifindex == IF_OUT &&
-                    ingress_mac_pair_matches(final_mac, pairs + 1, WRITERS),
-                    "ingress cache remains a complete value under concurrency");
+                    ingress_mac_pair_matches(final_mac, pairs, 1),
+                    "untrusted ingress frames cannot replace endpoint MACs");
     close_env(&e);
     return failed;
 }
