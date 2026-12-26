@@ -128,7 +128,10 @@ metrics:
     interval: 30s
     scrapeTimeout: 10s
     honorLabels: false
-    relabelings: []
+    relabelings:
+      - sourceLabels:
+          - __meta_kubernetes_pod_node_name
+        targetLabel: node
     metricRelabelings: []
   networkPolicy:
     enabled: false
@@ -136,3 +139,13 @@ metrics:
       - namespaceSelector:
           matchLabels:
             kubernetes.io/metadata.name: monitoring
+
+monitoring:
+  dashboards:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"
+  prometheusRule:
+    enabled: false
+    namespace: ""
+    labels: {}

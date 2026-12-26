@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/cat-cc-Lcos/FNCache/internal/hostnet/discovery"
+	"github.com/cat-cc-Lcos/FNCache/internal/observability"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
 
@@ -27,6 +28,12 @@ func TestClassifyScanDetectsCriticalActualState(t *testing.T) {
 	if !result.Critical || !result.InvalidateEpoch || result.Reason != "DATAPATH_STATE_INCOMPLETE" || !result.DatapathObserved || !result.DatapathReady {
 		t.Fatalf("unexpected incomplete-state result: %+v", result)
 	}
+	if !result.DatapathDrift || result.DriftReason != "STATE_MISMATCH" {
+		t.Fatalf("incomplete datapath state was not classified as drift: %+v", result)
+	}
+	if result.MapStatuses["control_map"] != observability.MapStatusMissing {
+		t.Fatalf("missing control Map status = %q", result.MapStatuses["control_map"])
+	}
 }
 
 func TestClassifyScanDetectsConflictsAndSuccess(t *testing.T) {
@@ -34,8 +41,14 @@ func TestClassifyScanDetectsConflictsAndSuccess(t *testing.T) {
 	if !conflict.Critical || conflict.Reason != "SCAN_CONFLICT" || !conflict.DatapathObserved || conflict.DatapathReady {
 		t.Fatalf("unexpected conflict result: %+v", conflict)
 	}
+	if !conflict.DatapathDrift || conflict.DriftReason != "OWNERSHIP_CONFLICT" {
+		t.Fatalf("conflict was not classified as drift: %+v", conflict)
+	}
 	success := classifyScan(ScanIncremental, reconcile.ActualState{}, nil)
 	if success.Critical || success.InvalidateEpoch || success.Reason != "SCAN_OK" || !success.DatapathObserved || success.DatapathReady {
 		t.Fatalf("unexpected success result: %+v", success)
+	}
+	if success.DatapathDrift || success.MapStatuses["control_map"] != observability.MapStatusMissing {
+		t.Fatalf("unexpected clean scan observation: %+v", success)
 	}
 }

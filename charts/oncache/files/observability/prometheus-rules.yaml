@@ -1,0 +1,98 @@
+groups:
+  - name: fncache.agent
+    rules:
+      - alert: FNCacheAgentNotReady
+        expr: oncache_agent_ready == 0 and on(node) (oncache_agent_intentionally_disabled == 0)
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: FNCache Agent is not ready on {{ $labels.node }}
+          description: Agent readiness reason is available from oncache_agent_ready_reason; inspect the node's structured Agent logs.
+          promql: oncache_agent_ready == 0 and on(node) (oncache_agent_intentionally_disabled == 0)
+          log_fields: component, node, reason, class, generation, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/agent-not-ready.md
+
+      - alert: FNCacheHeartbeatStale
+        expr: oncache_heartbeat_fresh == 0 and on(node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: FNCache datapath heartbeat is stale on {{ $labels.node }}
+          description: The Agent's health epoch has not refreshed the datapath heartbeat.
+          promql: oncache_heartbeat_fresh == 0 and on(node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)
+          log_fields: component, node, reason, class, generation, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/heartbeat-stale.md
+
+      - alert: FNCacheDatapathDisabled
+        expr: oncache_datapath_enabled == 0 and on(node) (oncache_agent_intentionally_disabled == 0) and on(node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: FNCache datapath is unexpectedly disabled on {{ $labels.node }}
+          description: Agent configuration does not intentionally disable acceleration; inspect readiness reason and runtime logs.
+          promql: oncache_datapath_enabled == 0 and on(node) (oncache_agent_intentionally_disabled == 0) and on(node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)
+          log_fields: component, node, reason, class, generation, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/datapath-disabled.md
+
+      - alert: FNCacheDatapathDrift
+        expr: oncache_datapath_drift == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: FNCache datapath drift detected on {{ $labels.node }}
+          description: The datapath scan found an ownership conflict or state mismatch. The drift reason is available as a one-hot metric.
+          promql: oncache_datapath_drift == 1
+          log_fields: component, node, reason, class, generation, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/datapath-drift.md
+
+      - alert: FNCacheQueueBacklog
+        expr: oncache_queue_depth > 100
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: FNCache reconciliation queue is backed up on {{ $labels.node }}
+          description: Queue depth has stayed above 100 items for 10 minutes.
+          promql: oncache_queue_depth > 100
+          log_fields: component, node, kind, reason, class, generation, attempt, duration, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/queue-backlog.md
+
+      - alert: FNCacheReconcileError
+        expr: sum by (node, kind, class) (increase(oncache_reconcile_total{result="error"}[5m])) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: FNCache reconciliation failed on {{ $labels.node }}
+          description: Reconciliation errors occurred in the last five minutes; inspect reason and error fields in Agent logs.
+          promql: sum by (node, kind, class) (increase(oncache_reconcile_total{result="error"}[5m])) > 0
+          log_fields: component, node, kind, reason, class, generation, attempt, duration, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/reconcile-error.md
+
+      - alert: FNCacheAPIStale
+        expr: oncache_kube_api_healthy == 0 and on(node) (oncache_agent_intentionally_disabled == 0)
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: FNCache Kubernetes API observation is stale on {{ $labels.node }}
+          description: The node Agent has not observed a fresh Kubernetes API snapshot.
+          promql: oncache_kube_api_healthy == 0 and on(node) (oncache_agent_intentionally_disabled == 0)
+          log_fields: component, node, reason, class, generation, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/api-stale.md
+
+      - alert: FNCacheBPFAdjustmentError
+        expr: (sum by (node, stage, reason) (increase(oncache_datapath_counter_total{reason="adjust_room_fail"}[5m])) > 0) and on(node) (oncache_datapath_counters_enabled == 1)
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: FNCache BPF packet adjustment errors occurred on {{ $labels.node }}
+          description: The optional stats_map counter recorded an adjust_room failure; other miss counters are not treated as errors.
+          promql: (sum by (node, stage, reason) (increase(oncache_datapath_counter_total{reason="adjust_room_fail"}[5m])) > 0) and on(node) (oncache_datapath_counters_enabled == 1)
+          log_fields: component, node, reason, class, generation, error
+          runbook_url: https://github.com/FNCache-project/FNCache/blob/master/docs/runbooks/bpf-error.md

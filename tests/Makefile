@@ -14,7 +14,7 @@ REDIRECT_OBJ := $(BUILD_DIR)/bpf-fail-redirect/tc_prog_kern.o
 INTEGRATION_BUILD_DIR ?= $(BUILD_DIR)/m2-integration
 INTEGRATION_BPF_OBJ := $(INTEGRATION_BUILD_DIR)/bpf/tc_prog_kern.o
 
-.PHONY: all test test-bpf test-m2-integration test-m2-local-runtime helm-lint helm-template helm-test clean
+.PHONY: all test test-bpf test-m2-integration test-m2-local-runtime helm-lint helm-template helm-test observability-test clean
 
 all: $(TARGET)
 
@@ -82,6 +82,28 @@ helm-template:
 	command -v "$(HELM)" >/dev/null
 	"$(HELM)" template oncache "$(CHART_DIR)"
 
+OBSERVABILITY_DIR := $(CHART_DIR)/files/observability
+RUNBOOK_DIR ?= ../docs/runbooks
+
+observability-test:
+	command -v jq >/dev/null
+	command -v promtool >/dev/null
+	jq -e . "$(OBSERVABILITY_DIR)/dashboards/overview.json" >/dev/null
+	jq -e . "$(OBSERVABILITY_DIR)/dashboards/datapath.json" >/dev/null
+	promtool check rules "$(OBSERVABILITY_DIR)/prometheus-rules.yaml"
+	@set -eu; \
+		rules="$(OBSERVABILITY_DIR)/prometheus-rules.yaml"; \
+		files="$$(sed -n 's#.*docs/runbooks/##p' "$$rules" | sort -u)"; \
+		test -n "$$files"; \
+		for file in $$files; do \
+			path="$(RUNBOOK_DIR)/$$file"; \
+			test -f "$$path" || { echo "missing runbook: $$path"; exit 1; }; \
+			for heading in '## PromQL' '## Relevant logs' '## Diagnosis' '## Recovery'; do \
+				grep -Fq "$$heading" "$$path" || { echo "missing $$heading in $$path"; exit 1; }; \
+			done; \
+		done; \
+		test "$$(printf '%s\n' "$$files" | wc -l)" -eq 8
+
 helm-test:
 	command -v "$(HELM)" >/dev/null
 	@set -eu; \
@@ -102,6 +124,14 @@ helm-test:
 			echo "expected NetworkPolicy to be disabled by default"; \
 			exit 1; \
 		fi; \
+		if grep -Fxq 'kind: PrometheusRule' "$$rendered"; then \
+			echo "expected PrometheusRule to be disabled by default"; \
+			exit 1; \
+		fi; \
+		if grep -Fq 'oncache-oncache-dashboards' "$$rendered"; then \
+			echo "expected Grafana dashboard ConfigMap to be disabled by default"; \
+			exit 1; \
+		fi; \
 		grep -Fq 'debugState: false' "$$rendered"; \
 		"$(HELM)" template oncache "$(CHART_DIR)" \
 			--set config.server.listenAddress=:9191 \
@@ -110,7 +140,10 @@ helm-test:
 			--set metrics.serviceMonitor.port=1-metrics \
 			--set metrics.serviceMonitor.enabled=true \
 			--set metrics.serviceMonitor.scrapeTimeout=10s \
-			--set metrics.networkPolicy.enabled=true >"$$rendered"; \
+			--set metrics.networkPolicy.enabled=true \
+			--set monitoring.dashboards.enabled=true \
+			--set monitoring.prometheusRule.enabled=true \
+			--set monitoring.prometheusRule.labels.release=prometheus >"$$rendered"; \
 		grep -Fq 'listenAddress: ":9191"' "$$rendered"; \
 		grep -Fq 'name: "1-metrics"' "$$rendered"; \
 		grep -Fq 'containerPort: 9191' "$$rendered"; \
@@ -126,6 +159,12 @@ helm-test:
 		grep -Fq 'scrapeTimeout: "10s"' "$$rendered"; \
 		grep -Fq 'kind: NetworkPolicy' "$$rendered"; \
 		grep -Fq 'kubernetes.io/metadata.name: monitoring' "$$rendered"; \
+		grep -Fq 'targetLabel: node' "$$rendered"; \
+		grep -Fq 'kind: PrometheusRule' "$$rendered"; \
+		grep -Fq 'release: prometheus' "$$rendered"; \
+		grep -Fq 'FNCacheAgentNotReady' "$$rendered"; \
+		grep -Fq 'FNCacheBPFAdjustmentError' "$$rendered"; \
+		grep -Fq 'oncache_agent_ready{node=~' "$$rendered"; \
 		"$(HELM)" template oncache "$(CHART_DIR)" \
 			--set config.server.listenAddress=:9191 \
 			--set metrics.port=9191 \

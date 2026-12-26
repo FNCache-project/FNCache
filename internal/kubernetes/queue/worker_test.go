@@ -18,6 +18,64 @@ func workerKey() reconcile.ReconcileKey {
 	return reconcile.ReconcileKey{Kind: reconcile.ReconcileLocalEndpoint, Namespace: "default", Name: "web", UID: "pod-1"}
 }
 
+type recordedReconcile struct {
+	kind     string
+	result   string
+	class    string
+	duration time.Duration
+}
+
+type workerMetricsRecorder struct{ events chan recordedReconcile }
+
+func (r *workerMetricsRecorder) RecordReconcile(kind, result, class string, duration time.Duration) {
+	r.events <- recordedReconcile{kind: kind, result: result, class: class, duration: duration}
+}
+
+func TestWorkerRecordsReconcileMetrics(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		err    error
+		result string
+		class  string
+	}{
+		{name: "success", result: "success", class: "Success"},
+		{name: "failure", err: reconcile.NewClassifiedError(reconcile.ErrorUnsupported, "CAPABILITY_UNSUPPORTED", 0, errors.New("unsupported")), result: "error", class: "Unsupported"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			q, err := New(Config{BaseDelay: time.Millisecond, MaxDelay: 10 * time.Millisecond})
+			if err != nil {
+				t.Fatal(err)
+			}
+			recorder := &workerMetricsRecorder{events: make(chan recordedReconcile, 1)}
+			worker, err := NewWorkerWithBarrierAndLoggerAndGeneration(q, func(context.Context, reconcile.ReconcileKey) error {
+				return test.err
+			}, nil, nil, nil, recorder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan struct{})
+			go func() { worker.Run(ctx); close(done) }()
+			q.Add(workerKey())
+			select {
+			case got := <-recorder.events:
+				if got.kind != "LocalEndpoint" || got.result != test.result || got.class != test.class || got.duration <= 0 {
+					t.Fatalf("reconcile metric = %+v", got)
+				}
+			case <-time.After(time.Second):
+				t.Fatal("worker did not record reconcile metrics")
+			}
+			q.ShutDown()
+			select {
+			case <-done:
+			case <-time.After(time.Second):
+				t.Fatal("worker did not stop")
+			}
+		})
+	}
+}
+
 func TestWorkerRetriesAndForgets(t *testing.T) {
 	q, err := New(Config{BaseDelay: time.Millisecond, MaxDelay: 10 * time.Millisecond})
 	if err != nil {
