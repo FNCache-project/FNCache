@@ -13,6 +13,10 @@ import (
 type Handler func(context.Context, reconcile.ReconcileKey) error
 type GenerationProvider func() uint64
 
+type ReconcileRecorder interface {
+	RecordReconcile(kind, result, class string, duration time.Duration)
+}
+
 type ExecutionBarrier interface {
 	Execute(context.Context, reconcile.ReconcileKey, func() error) error
 }
@@ -23,6 +27,7 @@ type Worker struct {
 	barrier    ExecutionBarrier
 	logger     observability.EventLogger
 	generation GenerationProvider
+	recorder   ReconcileRecorder
 	attempts   map[reconcile.ReconcileKey]int
 }
 
@@ -38,7 +43,7 @@ func NewWorkerWithBarrierAndLogger(queue *Queue, handler Handler, barrier Execut
 	return NewWorkerWithBarrierAndLoggerAndGeneration(queue, handler, barrier, logger, nil)
 }
 
-func NewWorkerWithBarrierAndLoggerAndGeneration(queue *Queue, handler Handler, barrier ExecutionBarrier, logger observability.EventLogger, generation GenerationProvider) (*Worker, error) {
+func NewWorkerWithBarrierAndLoggerAndGeneration(queue *Queue, handler Handler, barrier ExecutionBarrier, logger observability.EventLogger, generation GenerationProvider, recorders ...ReconcileRecorder) (*Worker, error) {
 	if queue == nil || handler == nil {
 		return nil, fmt.Errorf("queue and handler are required")
 	}
@@ -48,7 +53,11 @@ func NewWorkerWithBarrierAndLoggerAndGeneration(queue *Queue, handler Handler, b
 	if typedLogger, ok := logger.(*observability.Logger); ok && typedLogger == nil {
 		logger = observability.NewDefault("queue")
 	}
-	return &Worker{queue: queue, handler: handler, barrier: barrier, logger: logger, generation: generation, attempts: make(map[reconcile.ReconcileKey]int)}, nil
+	var recorder ReconcileRecorder
+	if len(recorders) != 0 {
+		recorder = recorders[0]
+	}
+	return &Worker{queue: queue, handler: handler, barrier: barrier, logger: logger, generation: generation, recorder: recorder, attempts: make(map[reconcile.ReconcileKey]int)}, nil
 }
 
 func (w *Worker) Run(ctx context.Context) {
@@ -93,8 +102,15 @@ func (w *Worker) Run(ctx context.Context) {
 			decision = retryDecision(err)
 		}
 		if err == nil {
+			if w.recorder != nil {
+				w.recorder.RecordReconcile(string(key.Kind), "success", "Success", duration)
+			}
 			w.logger.LogEvent(ctx, reconcileSucceededEvent(key, finishGeneration, attempt, duration))
 		} else if ctx.Err() == nil {
+			if w.recorder != nil {
+				class, _ := reconcile.ClassifyError(err, key.Reason)
+				w.recorder.RecordReconcile(string(key.Kind), "error", string(class), duration)
+			}
 			w.logger.LogEvent(ctx, reconcileFailureEvent(key, err, finishGeneration, attempt, duration))
 			if decision.retry {
 				delay := decision.after

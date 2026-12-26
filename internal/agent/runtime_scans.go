@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/cat-cc-Lcos/FNCache/internal/controlplane"
+	"github.com/cat-cc-Lcos/FNCache/internal/observability"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
 
@@ -63,6 +64,9 @@ func (s *RuntimeScanAdapter) classifyRuntimeScan(ctx context.Context, level Scan
 			Level: level, DatapathObserved: true,
 			DatapathReady:      actual.Control.Verified && actual.Control.Enabled,
 			DatapathGeneration: actual.Control.Generation,
+			DatapathDrift:      true,
+			DriftReason:        classifyDriftReason(err),
+			MapStatuses:        observedMapStatuses(actual),
 			Critical:           true, InvalidateEpoch: true, Reason: "DATAPATH_STATE_INCOMPLETE", Err: err,
 		}
 	}
@@ -81,17 +85,42 @@ func classifyScan(level ScanLevel, actual reconcile.ActualState, err error) Scan
 		Level: level, Reason: "SCAN_OK", DatapathObserved: true,
 		DatapathReady:      actual.Control.Verified && actual.Control.Enabled,
 		DatapathGeneration: actual.Control.Generation,
+		MapStatuses:        observedMapStatuses(actual),
 	}
 	if len(actual.Conflicts) != 0 {
 		result.Critical = true
 		result.InvalidateEpoch = true
 		result.Reason = "SCAN_CONFLICT"
+		result.DatapathDrift = true
+		result.DriftReason = "OWNERSHIP_CONFLICT"
 		return result
 	}
 	if actual.Control.Verified && actual.Control.Enabled && (len(actual.Programs) < 4 || len(actual.Maps) < 8 || !actual.FlannelRule.Present) {
 		result.Critical = true
 		result.InvalidateEpoch = true
 		result.Reason = "DATAPATH_STATE_INCOMPLETE"
+		result.DatapathDrift = true
+		result.DriftReason = "STATE_MISMATCH"
 	}
 	return result
+}
+
+func observedMapStatuses(actual reconcile.ActualState) map[string]observability.MapStatus {
+	statuses := make(map[string]observability.MapStatus, len(observability.KnownDatapathMaps()))
+	for _, name := range observability.KnownDatapathMaps() {
+		state, ok := actual.Maps[name]
+		if ok && state.ID != 0 {
+			statuses[name] = observability.MapStatusPresent
+		} else {
+			statuses[name] = observability.MapStatusMissing
+		}
+	}
+	return statuses
+}
+
+func classifyDriftReason(err error) string {
+	if errors.Is(err, controlplane.ErrMarkerDrift) {
+		return "MARKER_DRIFT"
+	}
+	return "STATE_MISMATCH"
 }

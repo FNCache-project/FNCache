@@ -29,28 +29,29 @@ import (
 )
 
 type DynamicRuntime struct {
-	config         config.AgentConfiguration
-	snapshots      *observability.SnapshotStore
-	store          *kubernetes.SnapshotStore
-	source         *kubernetes.InformerSource
-	bootstrap      *KubeBootstrap
-	resync         *kubernetes.ResyncScheduler
-	queue          *queue.Queue
-	barrier        *reconcile.CoordinationBarrier
-	lifecycle      *reconcile.AgentStateMachine
-	healthEpoch    *HealthEpoch
-	factory        datapathComponentFactory
-	logger         observability.EventLogger
-	components     *datapathComponents
-	observer       *DynamicObserver
-	worker         *queue.Worker
-	workerFailures chan error
-	heartbeat      *HeartbeatRefresher
-	apiHealth      *APIHealthMonitor
-	flannelHealth  *FlannelHealthMonitor
-	markerHealth   *MarkerHealthMonitor
-	scanScheduler  *ScanScheduler
-	statsCollector *datapath.StatsCollector
+	config             config.AgentConfiguration
+	snapshots          *observability.SnapshotStore
+	store              *kubernetes.SnapshotStore
+	source             *kubernetes.InformerSource
+	bootstrap          *KubeBootstrap
+	resync             *kubernetes.ResyncScheduler
+	queue              *queue.Queue
+	barrier            *reconcile.CoordinationBarrier
+	lifecycle          *reconcile.AgentStateMachine
+	healthEpoch        *HealthEpoch
+	factory            datapathComponentFactory
+	logger             observability.EventLogger
+	components         *datapathComponents
+	observer           *DynamicObserver
+	worker             *queue.Worker
+	workerFailures     chan error
+	heartbeat          *HeartbeatRefresher
+	apiHealth          *APIHealthMonitor
+	flannelHealth      *FlannelHealthMonitor
+	markerHealth       *MarkerHealthMonitor
+	scanScheduler      *ScanScheduler
+	statsCollector     *datapath.StatsCollector
+	operationalMetrics *observability.OperationalMetrics
 
 	statusMu               sync.RWMutex
 	statusPublishMu        sync.Mutex
@@ -133,6 +134,9 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 		}
 		statsCollector = collector
 	}
+	operationalMetrics := observability.NewOperationalMetrics()
+	operationalMetrics.SetIntentionallyDisabled(!cfg.Features.Enabled)
+	operationalMetrics.SetCountersEnabled(cfg.Observability.DatapathCounters.Enabled)
 	store := kubernetes.NewSnapshotStore()
 	interval := time.Duration(cfg.Kube.ResyncInterval)
 	source, err := kubernetes.NewInformerSourceWithOptions(client, store, kubernetes.InformerOptions{
@@ -175,7 +179,7 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 			observability.HeartbeatFresh: false,
 		},
 	})
-	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, workerFailures: make(chan error, 1)}, nil
+	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, operationalMetrics: operationalMetrics, workerFailures: make(chan error, 1)}, nil
 }
 
 // Run starts the dynamic runtime and blocks until it stops or fails.
@@ -592,7 +596,7 @@ func (r *DynamicRuntime) reconcileInitial(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create initial reconciliation backend: %w", err)
 	}
-	coordinator, err := reconcile.NewCoordinator(backend, reconcileEventLogger(scopedLogger(r.logger, "reconcile", r.config.NodeName)))
+	coordinator, err := reconcile.NewCoordinator(backend, reconcileEventLogger(scopedLogger(r.logger, "reconcile", r.config.NodeName), r.operationalMetrics))
 	if err != nil {
 		return fmt.Errorf("create initial reconciliation coordinator: %w", err)
 	}
@@ -673,10 +677,17 @@ func (r *DynamicRuntime) State() KubeBootstrapState { return r.bootstrap.State()
 func (r *DynamicRuntime) AgentState() reconcile.AgentState { return r.lifecycle.State() }
 
 func (r *DynamicRuntime) ObservabilityCollectors() []prometheus.Collector {
-	if r == nil || r.statsCollector == nil {
+	if r == nil {
 		return nil
 	}
-	return []prometheus.Collector{r.statsCollector}
+	collectors := make([]prometheus.Collector, 0, 2)
+	if r.statsCollector != nil {
+		collectors = append(collectors, r.statsCollector)
+	}
+	if r.operationalMetrics != nil {
+		collectors = append(collectors, r.operationalMetrics)
+	}
+	return collectors
 }
 
 func (r *DynamicRuntime) flannelDiscoveryRequest() flannel.DiscoveryRequest {
@@ -838,7 +849,7 @@ func (r *DynamicRuntime) initializeDatapath(ctx context.Context) error {
 		return failure
 	}
 	worker, err := queue.NewWorkerWithBarrierAndLoggerAndGeneration(
-		r.queue, handler, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration,
+		r.queue, handler, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration, r.operationalMetrics,
 	)
 	if err != nil {
 		_ = components.Close()

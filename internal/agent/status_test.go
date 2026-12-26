@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"k8s.io/client-go/kubernetes/fake"
 
 	"github.com/cat-cc-Lcos/FNCache/internal/endpoint"
@@ -99,6 +101,65 @@ func TestStatusClearsStaleDatapathMetadataAfterObservedDisabled(t *testing.T) {
 	if got.DatapathEnabled || got.Generation != 0 || got.Reason != "DATAPATH_DISABLED" {
 		t.Fatalf("status retained stale datapath metadata: %+v", got)
 	}
+}
+
+func TestRecordScanStatusPublishesOperationalDatapathObservation(t *testing.T) {
+	metrics := observability.NewOperationalMetrics()
+	runtime := &DynamicRuntime{operationalMetrics: metrics}
+	runtime.recordScanStatus(ScanResult{
+		Level:            ScanFull,
+		DatapathObserved: true,
+		DatapathDrift:    true,
+		DriftReason:      "MARKER_DRIFT",
+		MapStatuses: map[string]observability.MapStatus{
+			"control_map": observability.MapStatusPresent,
+			"stats_map":   observability.MapStatusMissing,
+		},
+	})
+
+	registry := prometheus.NewRegistry()
+	if err := registry.Register(metrics); err != nil {
+		t.Fatal(err)
+	}
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	familiesByName := make(map[string]*dto.MetricFamily, len(families))
+	for _, family := range families {
+		familiesByName[family.GetName()] = family
+	}
+	assertAgentMetricGauge(t, familiesByName["oncache_datapath_state_available"], nil, 1)
+	assertAgentMetricGauge(t, familiesByName["oncache_datapath_drift"], nil, 1)
+	assertAgentMetricGauge(t, familiesByName["oncache_datapath_drift_reason"], map[string]string{"reason": "MARKER_DRIFT"}, 1)
+	assertAgentMetricGauge(t, familiesByName["oncache_datapath_map_status"], map[string]string{"map": "control_map", "status": "present"}, 1)
+	assertAgentMetricGauge(t, familiesByName["oncache_datapath_map_status"], map[string]string{"map": "stats_map", "status": "missing"}, 1)
+	if familiesByName["oncache_datapath_state_available"] == nil {
+		t.Fatal("datapath availability metric is missing")
+	}
+}
+
+func assertAgentMetricGauge(t *testing.T, family *dto.MetricFamily, labels map[string]string, want float64) {
+	t.Helper()
+	if family == nil {
+		t.Fatal("expected metric family is missing")
+	}
+	for _, metric := range family.GetMetric() {
+		if len(metric.GetLabel()) != len(labels) {
+			continue
+		}
+		matches := true
+		for _, label := range metric.GetLabel() {
+			if labels[label.GetName()] != label.GetValue() {
+				matches = false
+				break
+			}
+		}
+		if matches && metric.GetGauge().GetValue() == want {
+			return
+		}
+	}
+	t.Fatalf("metric %s with labels %v did not have gauge value %v", family.GetName(), labels, want)
 }
 
 func TestStatusPreservesDatapathFailureReasonWhenDegraded(t *testing.T) {
@@ -220,4 +281,59 @@ func TestObservabilityRequestsDoNotRefreshRuntimeState(t *testing.T) {
 	if after := len(client.Actions()); after != before {
 		t.Fatalf("HTTP observability requests issued %d Kubernetes actions", after-before)
 	}
+}
+
+func TestRuntimeRegistersOperationalMetricsAndConfigurationFlags(t *testing.T) {
+	cfg := dynamicTestConfig()
+	cfg.Features.Enabled = false
+	runtime, err := newDynamicRuntimeWithFactory(cfg, fake.NewSimpleClientset(), func(context.Context, datapathComponentConfig) (*datapathComponents, error) {
+		return nil, errors.New("unused datapath factory")
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	collectors := runtime.ObservabilityCollectors()
+	if len(collectors) != 1 {
+		t.Fatalf("observability collectors = %d, want only operational metrics when stats are disabled", len(collectors))
+	}
+	registry := prometheus.NewRegistry()
+	for _, collector := range collectors {
+		if err := registry.Register(collector); err != nil {
+			t.Fatal(err)
+		}
+	}
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	familiesByName := make(map[string]*dto.MetricFamily, len(families))
+	for _, family := range families {
+		familiesByName[family.GetName()] = family
+	}
+	assertAgentMetricGauge(t, familiesByName["oncache_agent_intentionally_disabled"], nil, 1)
+	assertAgentMetricGauge(t, familiesByName["oncache_datapath_counters_enabled"], nil, 0)
+
+	metricHandler := reconcileEventLogger(nil, runtime.operationalMetrics)
+	metricHandler(context.Background(), reconcile.ReconcileEvent{
+		Message: "reconcile completed", Kind: reconcile.ReconcileGlobal, Duration: 250 * time.Millisecond,
+	})
+	families, err = registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != "oncache_reconcile_total" {
+			continue
+		}
+		for _, metric := range family.GetMetric() {
+			labels := make(map[string]string, len(metric.GetLabel()))
+			for _, label := range metric.GetLabel() {
+				labels[label.GetName()] = label.GetValue()
+			}
+			if labels["kind"] == "Global" && labels["result"] == "success" && metric.GetCounter().GetValue() == 1 {
+				return
+			}
+		}
+	}
+	t.Fatal("global reconcile completion was not recorded")
 }

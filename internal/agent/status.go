@@ -161,6 +161,9 @@ func (r *DynamicRuntime) setDatapathUnavailable(reason string) {
 		r.datapathReason = reason
 	}
 	r.statusMu.Unlock()
+	if r.operationalMetrics != nil {
+		r.operationalMetrics.SetDatapathObservation(observability.DatapathObservation{})
+	}
 }
 
 func (r *DynamicRuntime) recordScanStatus(result ScanResult) {
@@ -174,6 +177,14 @@ func (r *DynamicRuntime) recordScanStatus(result ScanResult) {
 		return
 	}
 	r.setDatapathStatus(result.DatapathReady, result.DatapathGeneration)
+	if r.operationalMetrics != nil {
+		r.operationalMetrics.SetDatapathObservation(observability.DatapathObservation{
+			Observed: true,
+			Drift:    result.DatapathDrift,
+			Reason:   result.DriftReason,
+			Maps:     result.MapStatuses,
+		})
+	}
 }
 
 func (r *DynamicRuntime) statusLoop(ctx context.Context) {

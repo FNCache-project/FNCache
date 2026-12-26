@@ -99,6 +99,33 @@ jobs:
       - name: Build Go packages
         run: go build ./...
 
+  observability-assets:
+    name: Validate dashboards, rules, and runbooks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Install asset validators
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y jq prometheus
+
+      - name: Validate dashboards, Prometheus rules, and Runbooks
+        run: make -C tests observability-test
+
+      - name: Validate Helm chart and rendered observability resources
+        run: |
+          set -euo pipefail
+          helm lint charts/oncache
+          make -C tests helm-test
+
   bpf-build:
     name: Build BPF datapath and ABI
     runs-on: ubuntu-24.04
