@@ -103,10 +103,61 @@ func TestLinuxProbeRejectsSchedClsWithoutTCBPFClassifier(t *testing.T) {
 	}
 	for _, reason := range report.Reasons {
 		if reason.Code == "TC_DIRECT_ACTION_UNSUPPORTED" {
+			if !strings.Contains(reason.Message, "CONFIG_NET_CLS_BPF") {
+				t.Fatalf("TC direct-action failure detail does not identify the missing classifier config: %+v", reason)
+			}
 			return
 		}
 	}
 	t.Fatalf("TC direct-action failure was not reported: %+v", report.Reasons)
+}
+
+func TestLinuxProbeReportsDirectActionFailureDetails(t *testing.T) {
+	const helpers = "bpf_map_lookup_elem bpf_map_update_elem bpf_get_hash_recalc bpf_redirect bpf_skb_adjust_room bpf_skb_load_bytes bpf_skb_store_bytes bpf_l3_csum_replace bpf_spin_lock bpf_spin_unlock\n"
+	tests := []struct {
+		name   string
+		output string
+		want   string
+	}{
+		{
+			name:   "kernel config unavailable",
+			output: helpers + "skipping kernel config, can't open file: No such file or directory\neBPF program_type sched_cls is available",
+			want:   "bpftool could not read kernel configuration",
+		},
+		{
+			name:   "actions config missing",
+			output: helpers + "CONFIG_NET_CLS_BPF is set to m\neBPF program_type sched_cls is available",
+			want:   "CONFIG_NET_CLS_ACT",
+		},
+		{
+			name:   "sched cls unavailable",
+			output: helpers + "CONFIG_NET_CLS_BPF is set to m\nCONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is NOT available",
+			want:   "sched_cls",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "bpftool" && hasArg(args, "feature") {
+					return []byte(test.output), nil
+				}
+				return fakeCommandRunner(ctx, name, args...)
+			}
+			probe, request, _, cleanup := probeFixtureWithRunner(t, true, true, true, runner)
+			defer cleanup()
+
+			report, err := discovery.NewPreflight(probe).Check(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, reason := range report.Reasons {
+				if reason.Code == "TC_DIRECT_ACTION_UNSUPPORTED" && strings.Contains(reason.Message, test.want) {
+					return
+				}
+			}
+			t.Fatalf("preflight did not report %q in the TC direct-action reason: %+v", test.want, report.Reasons)
+		})
+	}
 }
 
 func TestLinuxProbeReportsMissingCapabilities(t *testing.T) {
