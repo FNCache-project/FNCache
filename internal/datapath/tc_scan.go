@@ -55,12 +55,14 @@ func (s *TCScanner) scan(ctx context.Context, links []endpoint.LinkIdentity, end
 		}
 		filters, err := s.manager.ListFilters(ctx, link)
 		if err != nil {
-			if isMissingTCLinkError(err) {
+			if status, missing := tcLinkScanStatusForError(err); missing {
+				actual.TCLinkScans = append(actual.TCLinkScans, reconcile.TCLinkScanResult{Link: link, Status: status})
 				complete = false
 				continue
 			}
 			return reconcile.ActualState{}, fmt.Errorf("scan TC filters on ifindex %d: %w", link.IfIndex, err)
 		}
+		actual.TCLinkScans = append(actual.TCLinkScans, reconcile.TCLinkScanResult{Link: link, Status: reconcile.TCLinkScanComplete})
 		for _, filter := range filters {
 			scanned = append(scanned, filter)
 			actual.Attachments = append(actual.Attachments, reconcile.AttachmentState{
@@ -87,9 +89,15 @@ func (s *TCScanner) scan(ctx context.Context, links []endpoint.LinkIdentity, end
 	return actual, nil
 }
 
-func isMissingTCLinkError(err error) bool {
+func tcLinkScanStatusForError(err error) (reconcile.TCLinkScanStatus, bool) {
 	var notFound netlink.LinkNotFoundError
-	return errors.As(err, &notFound) || errors.Is(err, os.ErrNotExist)
+	if errors.As(err, &notFound) {
+		return reconcile.TCLinkScanMissing, true
+	}
+	if errors.Is(err, os.ErrNotExist) {
+		return reconcile.TCLinkScanUnresolved, true
+	}
+	return "", false
 }
 
 func tcFilterIdentity(filter TCFilterState) string {

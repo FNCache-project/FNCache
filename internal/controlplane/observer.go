@@ -207,6 +207,7 @@ func (o *Observer) Scan(ctx context.Context) (reconcile.ActualState, error) {
 		return reconcile.ActualState{}, fmt.Errorf("scan TC: %w", err)
 	}
 	actual.Attachments = append(actual.Attachments, tc.Attachments...)
+	actual.TCLinkScans = append(actual.TCLinkScans, tc.TCLinkScans...)
 	actual.Conflicts = append(actual.Conflicts, tc.Conflicts...)
 	if actual.ScannedAt.IsZero() {
 		actual.ScannedAt = tc.ScannedAt

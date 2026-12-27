@@ -162,6 +162,7 @@ type DesiredState struct {
 type ActualState struct {
 	ScannedAt           time.Time
 	EndpointScanSkipped map[string]string
+	TCLinkScans         []TCLinkScanResult
 	Control             ControlState
 	Programs            map[string]ProgramState
 	Maps                map[string]MapState
@@ -169,6 +170,19 @@ type ActualState struct {
 	FlannelRule         RuleState
 	Orphans             []OwnedObject
 	Conflicts           []discovery.Conflict
+}
+
+type TCLinkScanStatus string
+
+const (
+	TCLinkScanComplete   TCLinkScanStatus = "complete"
+	TCLinkScanMissing    TCLinkScanStatus = "missing"
+	TCLinkScanUnresolved TCLinkScanStatus = "unresolved"
+)
+
+type TCLinkScanResult struct {
+	Link   endpoint.LinkIdentity
+	Status TCLinkScanStatus
 }
 
 type OwnershipState struct {
