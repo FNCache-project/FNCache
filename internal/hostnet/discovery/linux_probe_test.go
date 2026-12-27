@@ -497,7 +497,23 @@ func probeFixtureWithRunner(t *testing.T, mount, btf, cri bool, runner discovery
 func fakeCommandRunner(_ context.Context, name string, args ...string) ([]byte, error) {
 	switch name {
 	case "bpftool":
-		return []byte("bpf_map_lookup_elem bpf_map_update_elem bpf_get_hash_recalc bpf_redirect bpf_skb_adjust_room bpf_skb_load_bytes bpf_skb_store_bytes bpf_l3_csum_replace bpf_spin_lock bpf_spin_unlock direct_action"), nil
+		return []byte(`eBPF program_type sched_cls is available
+eBPF helpers supported for program type sched_cls:
+- bpf_map_lookup_elem
+- bpf_map_update_elem
+- bpf_get_hash_recalc
+- bpf_redirect
+- bpf_skb_adjust_room
+- bpf_skb_load_bytes
+- bpf_skb_store_bytes
+- bpf_l3_csum_replace
+- bpf_spin_lock
+- bpf_spin_unlock
+eBPF program_type sched_act is available
+eBPF helpers supported for program type sched_act:
+- bpf_redirect
+- bpf_skb_load_bytes
+direct_action`), nil
 	case "tc":
 		for _, arg := range args {
 			if arg == "filter" {

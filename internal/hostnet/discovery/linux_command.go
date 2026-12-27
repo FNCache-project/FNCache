@@ -25,10 +25,25 @@ var requiredBPFHelpers = []string{
 
 const reservedTOSMask uint32 = 0x04 | 0x08
 
-func hasHelper(output []byte, helper string) bool {
-	for _, field := range strings.Fields(string(output)) {
-		if strings.Trim(field, "[](){}:,\"'") == helper {
-			return true
+func hasHelper(output []byte, programType, helper string) bool {
+	heading := "eBPF helpers supported for program type " + programType + ":"
+	inSection := false
+	for _, rawLine := range strings.Split(string(output), "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "eBPF ") {
+			if inSection {
+				return false
+			}
+			inSection = line == heading
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		for _, field := range strings.Fields(line) {
+			if strings.Trim(field, "[](){}:,\"'") == helper {
+				return true
+			}
 		}
 	}
 	return false
