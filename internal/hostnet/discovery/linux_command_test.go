@@ -83,12 +83,6 @@ func TestLinuxConflictParsers(t *testing.T) {
 	if !hasFixedTCConflict([]byte(`[{"pref":1000,"handle":256}]`)) {
 		t.Fatal("TC conflict was not detected")
 	}
-	if !hasPinnedObject([]byte(`{"pinned":"/sys/fs/bpf/oncache/v1/maps/control_map"}`), "/sys/fs/bpf/oncache/v1") {
-		t.Fatal("pin conflict was not detected")
-	}
-	if hasPinnedObject([]byte(`{"pinned":"/sys/fs/bpf/oncache/v1-other/maps/external_map"}`), "/sys/fs/bpf/oncache/v1") {
-		t.Fatal("sibling pin path was treated as a conflict")
-	}
 	if hasReservedTOSConflict([]byte("-A ONCACHE -j ACCEPT"), "", "") || hasFixedTCConflict([]byte("[]")) {
 		t.Fatal("false conflict detected")
 	}
@@ -129,6 +123,46 @@ func TestLinuxConflictParsers(t *testing.T) {
 	nonRepairable := []byte(`-A FNCACHE -m comment --comment "fncache:marker" -j ACCEPT`)
 	if !hasReservedTOSConflict(nonRepairable, "FNCACHE", "fncache:marker") {
 		t.Fatal("non-repairable configured marker was not treated as a TOS conflict")
+	}
+}
+
+func TestHasForeignPinnedObject(t *testing.T) {
+	const pinRoot = "/sys/fs/bpf/oncache/v1"
+	owned := map[string]uint32{
+		pinRoot + "/programs/owned": 10,
+	}
+	tests := []struct {
+		name        string
+		output      string
+		wantForeign bool
+		wantErr     bool
+	}{
+		{name: "empty array", output: `[]`},
+		{name: "unowned object without pinned paths", output: `[{"id":11}]`},
+		{name: "null pinned paths", output: `[{"id":11,"pinned":null}]`},
+		{name: "owned object", output: `[{"id":10,"pinned":["/sys/fs/bpf/oncache/v1/programs/owned"]}]`},
+		{name: "foreign object", output: `[{"id":11,"pinned":"/sys/fs/bpf/oncache/v1/programs/foreign"}]`, wantForeign: true},
+		{name: "sibling path", output: `[{"id":11,"pinned":["/sys/fs/bpf/oncache/v1-other/programs/foreign"]}]`},
+		{name: "malformed JSON without pin root", output: `{"truncated":`, wantErr: true},
+		{name: "null root", output: `null`, wantErr: true},
+		{name: "object root", output: `{"id":11}`, wantErr: true},
+		{name: "missing object ID", output: `[{"pinned":[]}]`, wantErr: true},
+		{name: "unsupported pinned shape", output: `[{"id":11,"pinned":{"path":"/sys/fs/bpf/oncache/v1/foreign"}}]`, wantErr: true},
+		{name: "empty pinned path", output: `[{"id":11,"pinned":""}]`, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := hasForeignPinnedObject([]byte(test.output), pinRoot, owned)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("hasForeignPinnedObject() error = %v, wantErr %v", err, test.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if got != test.wantForeign {
+				t.Fatalf("hasForeignPinnedObject() = %v, want %v", got, test.wantForeign)
+			}
+		})
 	}
 }
 
