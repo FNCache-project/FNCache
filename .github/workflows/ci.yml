@@ -3,7 +3,13 @@ name: FNCache CI
 on:
   push:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -17,6 +23,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -41,6 +50,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -65,6 +77,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -86,6 +101,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -107,6 +125,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install build dependencies
         run: |
@@ -145,6 +166,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
       - name: Install build dependencies
         run: |
@@ -172,3 +196,89 @@ jobs:
             BUILD_DIR="$BUILD_ROOT/tests" \
             RUN="sudo -n" \
             test-bpf
+
+  workflow-lint:
+    name: Lint GitHub Actions workflows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Install actionlint
+        run: go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+
+      - name: Lint workflow files
+        run: '"$(go env GOPATH)/bin/actionlint" -color'
+
+  ci-gate:
+    name: CI Gate
+    if: ${{ always() }}
+    needs:
+      - go-format
+      - go-static
+      - go-test
+      - go-build
+      - bpf-build
+      - bpf-behavior
+      - workflow-lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Require every CI check to succeed
+        env:
+          GO_FORMAT_RESULT: ${{ needs.go-format.result }}
+          GO_STATIC_RESULT: ${{ needs.go-static.result }}
+          GO_TEST_RESULT: ${{ needs.go-test.result }}
+          GO_BUILD_RESULT: ${{ needs.go-build.result }}
+          BPF_BUILD_RESULT: ${{ needs.bpf-build.result }}
+          BPF_BEHAVIOR_RESULT: ${{ needs.bpf-behavior.result }}
+          WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
+        run: |
+          set -euo pipefail
+
+          failures=()
+
+          check_result() {
+            local job_name="$1"
+            local result="$2"
+
+            if [[ "${result}" == "success" ]]; then
+              printf 'PASS: %s\n' "${job_name}"
+              return
+            fi
+
+            case "${result}" in
+              failure|skipped|cancelled)
+                printf 'FAIL: %s returned %s\n' "${job_name}" "${result}" >&2
+                ;;
+              *)
+                printf 'FAIL: %s returned unexpected result %q\n' "${job_name}" "${result}" >&2
+                ;;
+            esac
+            failures+=("${job_name}=${result}")
+          }
+
+          check_result 'Go formatting' "${GO_FORMAT_RESULT}"
+          check_result 'Go static checks' "${GO_STATIC_RESULT}"
+          check_result 'Go tests' "${GO_TEST_RESULT}"
+          check_result 'Go build' "${GO_BUILD_RESULT}"
+          check_result 'BPF build and ABI test' "${BPF_BUILD_RESULT}"
+          check_result 'BPF behavior tests' "${BPF_BEHAVIOR_RESULT}"
+          check_result 'Workflow lint' "${WORKFLOW_LINT_RESULT}"
+
+          if ((${#failures[@]} > 0)); then
+            printf '\nCI Gate failed: %s\n' "${failures[*]}" >&2
+            exit 1
+          fi
