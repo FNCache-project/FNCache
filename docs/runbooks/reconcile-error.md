@@ -5,12 +5,13 @@ Alert: `FNCacheReconcileError`
 ## PromQL
 
 ```promql
-sum by (node, kind, class) (increase(oncache_reconcile_total{result="error"}[5m])) > 0
+sum by (cluster, node, kind, class) (increase(oncache_reconcile_total{result="error"}[5m])) > 0
 ```
 
 ## Relevant logs
 
-Filter JSON logs by `node`, `kind`, and `class`; read `reason`, `generation`,
+Use the `cluster` and `node` labels in metrics. Filter JSON logs by `node`,
+`kind`, and `class`; read `reason`, `generation`,
 `attempt`, `duration`, and the redacted `error` field. Queue failures use
 `component="queue"`; global startup reconciliation uses
 `component="reconcile"`.

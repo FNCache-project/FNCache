@@ -128,10 +128,7 @@ metrics:
     interval: 30s
     scrapeTimeout: 10s
     honorLabels: false
-    relabelings:
-      - sourceLabels:
-          - __meta_kubernetes_pod_node_name
-        targetLabel: node
+    relabelings: []
     metricRelabelings: []
   networkPolicy:
     enabled: false
@@ -141,6 +138,8 @@ metrics:
             kubernetes.io/metadata.name: monitoring
 
 monitoring:
+  # Set a globally unique name when one Prometheus queries multiple clusters.
+  clusterName: ""
   dashboards:
     enabled: false
     labels:

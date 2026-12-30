@@ -1,10 +1,11 @@
 {{- if .Values.monitoring.dashboards.enabled }}
 {{- $baseLabels := include "oncache.labels" . | fromYaml }}
 {{- $labels := mergeOverwrite $baseLabels (.Values.monitoring.dashboards.labels | default dict) }}
+{{- $baseName := include "oncache.fullname" . | trunc 52 | trimSuffix "-" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ printf "%s-dashboards" (include "oncache.fullname" .) | trunc 63 | trimSuffix "-" }}
+  name: {{ printf "%s-dashboards" $baseName }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- toYaml $labels | nindent 4 }}

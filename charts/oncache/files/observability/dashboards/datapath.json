@@ -18,7 +18,7 @@
       "gridPos": {"h": 7, "w": 12, "x": 0, "y": 0},
       "id": 1,
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_generation{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_generation{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Datapath generation",
       "type": "timeseries"
     },
@@ -28,7 +28,7 @@
       "gridPos": {"h": 7, "w": 6, "x": 12, "y": 0},
       "id": 2,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_enabled{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_enabled{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Datapath enabled",
       "type": "stat"
     },
@@ -38,7 +38,7 @@
       "gridPos": {"h": 7, "w": 6, "x": 18, "y": 0},
       "id": 3,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_state_available{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_state_available{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Datapath state scan available",
       "type": "stat"
     },
@@ -48,7 +48,7 @@
       "gridPos": {"h": 6, "w": 8, "x": 0, "y": 7},
       "id": 4,
       "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_drift{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_drift{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Datapath drift",
       "type": "stat"
     },
@@ -58,7 +58,7 @@
       "gridPos": {"h": 6, "w": 16, "x": 8, "y": 7},
       "id": 5,
       "options": {"showHeader": true},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_drift_reason{node=~\"$node\"} == 1", "format": "table", "instant": true, "legendFormat": "", "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_drift_reason{cluster=~\"$cluster\",node=~\"$node\"} == 1", "format": "table", "instant": true, "legendFormat": "", "refId": "A"}],
       "title": "Current drift classification",
       "type": "table"
     },
@@ -68,7 +68,7 @@
       "gridPos": {"h": 8, "w": 24, "x": 0, "y": 13},
       "id": 6,
       "options": {"showHeader": true},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_map_status{node=~\"$node\"} == 1", "format": "table", "instant": true, "legendFormat": "", "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_map_status{cluster=~\"$cluster\",node=~\"$node\"} == 1", "format": "table", "instant": true, "legendFormat": "", "refId": "A"}],
       "title": "Expected Map status (present, missing, unknown)",
       "type": "table"
     },
@@ -78,7 +78,7 @@
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 21},
       "id": 7,
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "sum by (node, stage, reason) (rate(oncache_datapath_counter_total{node=~\"$node\"}[5m]))", "legendFormat": "{{node}} {{stage}} {{reason}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "sum by (cluster, node, stage, reason) (rate(oncache_datapath_counter_total{cluster=~\"$cluster\",node=~\"$node\"}[5m]))", "legendFormat": "{{cluster}} {{node}} {{stage}} {{reason}}", "range": true, "refId": "A"}],
       "title": "BPF misses and errors per second",
       "type": "timeseries"
     },
@@ -88,7 +88,7 @@
       "gridPos": {"h": 8, "w": 6, "x": 12, "y": 21},
       "id": 8,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_counters_enabled{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_counters_enabled{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "BPF counters configured",
       "type": "stat"
     },
@@ -98,7 +98,7 @@
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 21},
       "id": 9,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_datapath_counters_available{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_datapath_counters_available{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "BPF counter collection available",
       "type": "stat"
     }
@@ -109,7 +109,8 @@
   "templating": {
     "list": [
       {"current": {"selected": true, "text": "Prometheus", "value": "prometheus"}, "hide": 0, "includeAll": false, "label": "Prometheus", "multi": false, "name": "datasource", "options": [], "query": "prometheus", "refresh": 1, "regex": "", "type": "datasource"},
-      {"current": {"selected": true, "text": "All", "value": ".*"}, "datasource": {"type": "prometheus", "uid": "${datasource}"}, "definition": "label_values(oncache_agent_ready, node)", "includeAll": true, "allValue": ".*", "label": "Node", "multi": true, "name": "node", "options": [], "query": "label_values(oncache_agent_ready, node)", "refresh": 1, "regex": "", "sort": 1, "type": "query"}
+      {"current": {"selected": true, "text": "All", "value": ".*"}, "datasource": {"type": "prometheus", "uid": "${datasource}"}, "definition": "label_values(oncache_agent_ready, cluster)", "includeAll": true, "allValue": ".*", "label": "Cluster", "multi": true, "name": "cluster", "options": [], "query": "label_values(oncache_agent_ready, cluster)", "refresh": 1, "regex": "", "sort": 1, "type": "query"},
+      {"current": {"selected": true, "text": "All", "value": ".*"}, "datasource": {"type": "prometheus", "uid": "${datasource}"}, "definition": "label_values(oncache_agent_ready{cluster=~\"$cluster\"}, node)", "includeAll": true, "allValue": ".*", "label": "Node", "multi": true, "name": "node", "options": [], "query": "label_values(oncache_agent_ready{cluster=~\"$cluster\"}, node)", "refresh": 1, "regex": "", "sort": 1, "type": "query"}
     ]
   },
   "time": {"from": "now-1h", "to": "now"},

@@ -5,13 +5,14 @@ Alert: `FNCacheBPFAdjustmentError`
 ## PromQL
 
 ```promql
-(sum by (node, stage, reason) (increase(oncache_datapath_counter_total{reason="adjust_room_fail"}[5m])) > 0)
-and on(node) (oncache_datapath_counters_enabled == 1)
+(sum by (cluster, node, stage, reason) (increase(oncache_datapath_counter_total{reason="adjust_room_fail"}[5m])) > 0)
+and on(cluster, node) (oncache_datapath_counters_enabled == 1)
 ```
 
 ## Relevant logs
 
-Filter Agent and datapath logs by `node`. Inspect `component`, `reason`,
+Use the `cluster` and `node` labels in metrics. Filter Agent and datapath logs
+by `node`. Inspect `component`, `reason`,
 `class`, `generation`, and `error`. Check
 `oncache_datapath_counters_enabled` and the existing
 `oncache_datapath_counters_available` gauge first.

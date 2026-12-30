@@ -5,12 +5,13 @@ Alert: `FNCacheAgentNotReady`
 ## PromQL
 
 ```promql
-oncache_agent_ready == 0 and on(node) (oncache_agent_intentionally_disabled == 0)
+(oncache_agent_ready == 0 or time() - oncache_agent_failure_timestamp_seconds{reason="AGENT_FAILURE"} < 600) and on(cluster, node) (oncache_agent_intentionally_disabled == 0)
 ```
 
 ## Relevant logs
 
-Filter Agent JSON logs by `component="agent"` and the alert's `node`. Read
+Use the `cluster` and `node` labels in metrics. Filter Agent JSON logs by
+`component="agent"` and `node`. Read
 `reason`, `class`, `generation`, and `error`; startup and reconcile records can
 also include `kind`, `attempt`, and `duration`.
 
@@ -30,4 +31,5 @@ If `features.enabled` is intentionally false, confirm that setting with the
 operator; no recovery is needed. Otherwise correct the failure shown by the
 stable `reason`/`class` fields and logs. Keep the datapath fail-closed while
 investigating. Verify ready returns to 1 and the specific alert clears before
-closing the incident.
+closing the incident. A persisted failure timestamp may keep its event alert
+active for up to ten minutes after the Agent recovers.

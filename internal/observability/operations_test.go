@@ -76,6 +76,67 @@ func TestOperationalMetricsUnavailableObservationIsExplicit(t *testing.T) {
 	}
 }
 
+func TestOperationalMetricsPreinitializesReconcileErrorSeries(t *testing.T) {
+	metrics := NewOperationalMetrics()
+	registry := prometheus.NewRegistry()
+	if err := registry.Register(metrics); err != nil {
+		t.Fatal(err)
+	}
+	assertInitialErrorSeries := func(want float64) {
+		t.Helper()
+		families, err := registry.Gather()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, family := range families {
+			if family.GetName() == metricReconcileTotal {
+				count := 0
+				for _, metric := range family.GetMetric() {
+					if labelValue(metric, "result") != "error" {
+						continue
+					}
+					count++
+					if labelValue(metric, "kind") == "Global" && labelValue(metric, "class") == "Internal" && metric.GetCounter().GetValue() != want {
+						t.Fatalf("initial Global/Internal error counter = %v, want %v", metric.GetCounter().GetValue(), want)
+					}
+				}
+				if count != len(reconcileKinds)*len(reconcileErrorClasses) {
+					t.Fatalf("preinitialized error series = %d, want %d", count, len(reconcileKinds)*len(reconcileErrorClasses))
+				}
+				return
+			}
+		}
+		t.Fatalf("metric family %s is missing", metricReconcileTotal)
+	}
+	assertInitialErrorSeries(0)
+	metrics.RecordReconcile("Global", "error", "Internal", time.Second)
+	assertInitialErrorSeries(1)
+}
+
+func TestOperationalMetricsExposeRecentFailureTimestamp(t *testing.T) {
+	metrics := NewOperationalMetrics()
+	failedAt := time.Unix(1234, 0)
+	metrics.RecordOperationalFailure("HEARTBEAT_STALE", failedAt)
+	metrics.RecordOperationalFailure("unbounded-error-text", failedAt.Add(time.Second))
+	registry := prometheus.NewRegistry()
+	if err := registry.Register(metrics); err != nil {
+		t.Fatal(err)
+	}
+	families, err := registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, family := range families {
+		if family.GetName() != metricAgentFailureTimestamp {
+			continue
+		}
+		assertOperationGauge(t, family, map[string]string{"reason": "HEARTBEAT_STALE"}, 1234)
+		assertOperationGauge(t, family, map[string]string{"reason": "OTHER"}, 1235)
+		return
+	}
+	t.Fatalf("metric family %s is missing", metricAgentFailureTimestamp)
+}
+
 func assertOperationGauge(t *testing.T, family *dto.MetricFamily, labels map[string]string, want float64) {
 	t.Helper()
 	if family == nil {
@@ -125,4 +186,13 @@ func operationLabelsMatch(metric *dto.Metric, want map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func labelValue(metric *dto.Metric, name string) string {
+	for _, label := range metric.GetLabel() {
+		if label.GetName() == name {
+			return label.GetValue()
+		}
+	}
+	return ""
 }

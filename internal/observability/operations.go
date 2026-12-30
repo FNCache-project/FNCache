@@ -33,6 +33,7 @@ const (
 	metricDatapathDrift           = "oncache_datapath_drift"
 	metricDatapathDriftReason     = "oncache_datapath_drift_reason"
 	metricDatapathMapStatus       = "oncache_datapath_map_status"
+	metricAgentFailureTimestamp   = "oncache_agent_failure_timestamp_seconds"
 )
 
 var (
@@ -54,7 +55,14 @@ var (
 		datapathDriftScanUnavailable,
 		datapathDriftOther,
 	}
-	mapStatuses = []MapStatus{MapStatusPresent, MapStatusMissing, MapStatusUnknown}
+	mapStatuses           = []MapStatus{MapStatusPresent, MapStatusMissing, MapStatusUnknown}
+	reconcileKinds        = []string{"Global", "LocalEndpoint", "RemoteEndpoint", "Health", "Other"}
+	reconcileErrorClasses = []string{
+		"Retryable", "Stale", "Unsupported", "OwnershipConflict", "InvalidConfig", "SafetyViolation", "Internal", "Other",
+	}
+	failureReasons = []string{
+		"AGENT_FAILURE", "DATAPATH_DRIFT", "HEARTBEAT_STALE", "MARKER_DRIFT", "STATE_MISMATCH", "OWNERSHIP_CONFLICT", "OTHER",
+	}
 )
 
 // DatapathObservation contains bounded results from an existing runtime scan.
@@ -70,6 +78,7 @@ type operationalState struct {
 	intentionallyDisabled bool
 	countersEnabled       bool
 	datapath              DatapathObservation
+	failureTimestamps     map[string]time.Time
 }
 
 // OperationalMetrics records reconciliation timings and the most recent
@@ -84,6 +93,7 @@ type OperationalMetrics struct {
 	datapathDrift          *prometheus.Desc
 	datapathDriftReason    *prometheus.Desc
 	datapathMapStatus      *prometheus.Desc
+	agentFailureTimestamp  *prometheus.Desc
 
 	mu      sync.Mutex
 	current atomic.Pointer[operationalState]
@@ -127,8 +137,18 @@ func NewOperationalMetrics() *OperationalMetrics {
 			metricDatapathMapStatus,
 			"Latest observed status of a known datapath Map as a one-hot gauge.", []string{"map", "status"}, nil,
 		),
+		agentFailureTimestamp: prometheus.NewDesc(
+			metricAgentFailureTimestamp,
+			"Unix timestamp of a recent bounded Agent failure, retained across Agent restarts.", []string{"reason"}, nil,
+		),
 	}
 	metrics.current.Store(&operationalState{datapath: unknownDatapathObservation()})
+	for _, kind := range reconcileKinds {
+		metrics.reconcileTotal.WithLabelValues(kind, "success", "Success")
+		for _, class := range reconcileErrorClasses {
+			metrics.reconcileTotal.WithLabelValues(kind, "error", class)
+		}
+	}
 	return metrics
 }
 
@@ -148,6 +168,24 @@ func (m *OperationalMetrics) SetIntentionallyDisabled(disabled bool) {
 // configured. Availability remains represented by the existing stats metric.
 func (m *OperationalMetrics) SetCountersEnabled(enabled bool) {
 	m.update(func(state *operationalState) { state.countersEnabled = enabled })
+}
+
+// RecordOperationalFailure records a bounded failure timestamp. The timestamp
+// is intended for durable persistence by the Agent so an alert can observe a
+// failure after a safety-driven process restart.
+func (m *OperationalMetrics) RecordOperationalFailure(reason string, occurredAt time.Time) {
+	if m == nil || occurredAt.IsZero() {
+		return
+	}
+	reason = normalizeFailureReason(reason)
+	m.update(func(state *operationalState) {
+		if state.failureTimestamps == nil {
+			state.failureTimestamps = make(map[string]time.Time)
+		}
+		if previous := state.failureTimestamps[reason]; occurredAt.After(previous) {
+			state.failureTimestamps[reason] = occurredAt
+		}
+	})
 }
 
 // SetDatapathObservation publishes the latest scan result. Unknown names and
@@ -197,6 +235,7 @@ func (m *OperationalMetrics) Describe(ch chan<- *prometheus.Desc) {
 	ch <- m.datapathDrift
 	ch <- m.datapathDriftReason
 	ch <- m.datapathMapStatus
+	ch <- m.agentFailureTimestamp
 }
 
 func (m *OperationalMetrics) Collect(ch chan<- prometheus.Metric) {
@@ -221,6 +260,11 @@ func (m *OperationalMetrics) Collect(ch chan<- prometheus.Metric) {
 				value = 1
 			}
 			ch <- prometheus.MustNewConstMetric(m.datapathMapStatus, prometheus.GaugeValue, value, name, string(status))
+		}
+	}
+	for _, reason := range failureReasons {
+		if at := state.failureTimestamps[reason]; !at.IsZero() {
+			ch <- prometheus.MustNewConstMetric(m.agentFailureTimestamp, prometheus.GaugeValue, float64(at.Unix()), reason)
 		}
 	}
 }
@@ -290,6 +334,15 @@ func normalizeReconcileClass(class, result string) string {
 	}
 }
 
+func normalizeFailureReason(reason string) string {
+	for _, known := range failureReasons {
+		if reason == known {
+			return known
+		}
+	}
+	return "OTHER"
+}
+
 func cloneOperationalState(state *operationalState) operationalState {
 	if state == nil {
 		return operationalState{datapath: unknownDatapathObservation()}
@@ -298,6 +351,10 @@ func cloneOperationalState(state *operationalState) operationalState {
 	copy.datapath.Maps = make(map[string]MapStatus, len(state.datapath.Maps))
 	for name, status := range state.datapath.Maps {
 		copy.datapath.Maps[name] = status
+	}
+	copy.failureTimestamps = make(map[string]time.Time, len(state.failureTimestamps))
+	for reason, at := range state.failureTimestamps {
+		copy.failureTimestamps[reason] = at
 	}
 	return copy
 }

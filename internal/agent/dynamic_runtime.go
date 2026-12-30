@@ -53,16 +53,18 @@ type DynamicRuntime struct {
 	statsCollector     *datapath.StatsCollector
 	operationalMetrics *observability.OperationalMetrics
 
-	statusMu               sync.RWMutex
-	statusPublishMu        sync.Mutex
-	healthEventMu          sync.RWMutex
-	healthEvents           *healthEventDispatcher
-	lastStatus             observability.Snapshot
-	hasStatus              bool
-	datapathReady          bool
-	datapathGeneration     uint64
-	lastDatapathGeneration uint64
-	datapathReason         string
+	statusMu                 sync.RWMutex
+	statusPublishMu          sync.Mutex
+	healthEventMu            sync.RWMutex
+	healthEvents             *healthEventDispatcher
+	lastStatus               observability.Snapshot
+	hasStatus                bool
+	datapathReady            bool
+	datapathGeneration       uint64
+	lastDatapathGeneration   uint64
+	datapathReason           string
+	operationalFailures      map[string]time.Time
+	failureRecordedDuringRun bool
 }
 
 var ErrKubernetesSnapshotNotReady = errors.New("kubernetes snapshot is not ready")
@@ -137,6 +139,17 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 	operationalMetrics := observability.NewOperationalMetrics()
 	operationalMetrics.SetIntentionallyDisabled(!cfg.Features.Enabled)
 	operationalMetrics.SetCountersEnabled(cfg.Observability.DatapathCounters.Enabled)
+	persistedFailures, loadFailureErr := loadOperationalFailures(cfg.StateDir, cfg.InstallationID, time.Now())
+	if loadFailureErr == nil {
+		for reason, occurredAt := range persistedFailures {
+			operationalMetrics.RecordOperationalFailure(reason, occurredAt)
+		}
+	} else {
+		logEvent(context.Background(), logger, observability.Event{
+			Level: slog.LevelWarn, Message: "operational failure marker load failed",
+			Attrs: []any{"kind", "Agent", "reason", "OPERATIONAL_FAILURE_STATE_READ_FAILED", "error", loadFailureErr.Error()},
+		})
+	}
 	store := kubernetes.NewSnapshotStore()
 	interval := time.Duration(cfg.Kube.ResyncInterval)
 	source, err := kubernetes.NewInformerSourceWithOptions(client, store, kubernetes.InformerOptions{
@@ -179,7 +192,7 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 			observability.HeartbeatFresh: false,
 		},
 	})
-	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, operationalMetrics: operationalMetrics, workerFailures: make(chan error, 1)}, nil
+	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, operationalMetrics: operationalMetrics, operationalFailures: persistedFailures, workerFailures: make(chan error, 1)}, nil
 }
 
 // Run starts the dynamic runtime and blocks until it stops or fails.
@@ -192,6 +205,9 @@ func (r *DynamicRuntime) Run(ctx context.Context) (runErr error) {
 		Attrs: []any{"kind", "Agent", "reason", "STARTUP", "class", "Lifecycle"},
 	})
 	defer func() {
+		if runErr != nil {
+			r.ensureOperationalFailureRecorded()
+		}
 		level := slog.LevelInfo
 		message := "runtime stopped"
 		reason := "SHUTDOWN"
@@ -453,6 +469,7 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 				if heartbeatErr == nil {
 					heartbeatErr = fmt.Errorf("heartbeat refresher stopped unexpectedly")
 				}
+				r.recordOperationalFailure("HEARTBEAT_STALE")
 				result.failureErr = heartbeatErr
 			}
 			r.Status(context.Background())
@@ -466,6 +483,7 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 				result.stoppingRequested = true
 				result.stopErr = r.transition(context.Background(), reconcile.AgentStopping)
 			} else {
+				r.recordOperationalFailure("AGENT_FAILURE")
 				r.setDatapathUnavailable(reconcile.ReasonLocalNodeMissing)
 				disableErr := r.disableFastPathForFailure()
 				result.fastPathDisabled = disableErr == nil
@@ -482,6 +500,11 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 			r.recordScanStatus(scanResult)
 			if scanResult.Critical || scanResult.InvalidateEpoch {
 				r.healthEpoch.Invalidate()
+				failureReason := "AGENT_FAILURE"
+				if scanResult.DatapathDrift {
+					failureReason = scanResult.DriftReason
+				}
+				r.recordOperationalFailure(failureReason)
 				r.Status(context.Background())
 				result.failureErr = scanResult.Err
 				if result.failureErr == nil {

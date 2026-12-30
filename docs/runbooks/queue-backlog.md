@@ -10,7 +10,8 @@ oncache_queue_depth > 100
 
 ## Relevant logs
 
-Filter queue JSON logs by `component="queue"` and `node`. Inspect `kind`,
+Use the `cluster` and `node` labels in metrics. Filter queue JSON logs by
+`component="queue"` and `node`. Inspect `kind`,
 `reason`, `class`, `generation`, `attempt`, `duration`, and `error`.
 
 ## Diagnosis

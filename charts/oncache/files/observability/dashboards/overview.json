@@ -18,7 +18,7 @@
       "gridPos": {"h": 5, "w": 8, "x": 0, "y": 0},
       "id": 1,
       "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_agent_ready{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_agent_ready{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Agent ready by node",
       "type": "stat"
     },
@@ -28,7 +28,7 @@
       "gridPos": {"h": 5, "w": 8, "x": 8, "y": 0},
       "id": 2,
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "oncache_agent_state{node=~\"$node\"} == 1", "legendFormat": "{{node}}: {{state}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_agent_state{cluster=~\"$cluster\",node=~\"$node\"} == 1", "legendFormat": "{{cluster}} {{node}}: {{state}}", "range": true, "refId": "A"}],
       "title": "Agent lifecycle state",
       "type": "timeseries"
     },
@@ -38,7 +38,7 @@
       "gridPos": {"h": 6, "w": 8, "x": 16, "y": 0},
       "id": 3,
       "options": {"showHeader": true},
-      "targets": [{"editorMode": "code", "expr": "oncache_agent_ready_reason{node=~\"$node\"} == 1", "format": "table", "instant": true, "legendFormat": "", "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_agent_ready_reason{cluster=~\"$cluster\",node=~\"$node\"} == 1", "format": "table", "instant": true, "legendFormat": "", "refId": "A"}],
       "title": "Current readiness reason",
       "type": "table"
     },
@@ -48,7 +48,7 @@
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 6},
       "id": 4,
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "oncache_queue_depth{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_queue_depth{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Queue backlog",
       "type": "timeseries"
     },
@@ -58,7 +58,7 @@
       "gridPos": {"h": 8, "w": 12, "x": 12, "y": 6},
       "id": 5,
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "sum by (node, kind, class) (rate(oncache_reconcile_total{result=\"error\",node=~\"$node\"}[5m]))", "legendFormat": "{{node}} {{kind}} {{class}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "sum by (cluster, node, kind, class) (rate(oncache_reconcile_total{result=\"error\",cluster=~\"$cluster\",node=~\"$node\"}[5m]))", "legendFormat": "{{cluster}} {{node}} {{kind}} {{class}}", "range": true, "refId": "A"}],
       "title": "Reconciliation error rate",
       "type": "timeseries"
     },
@@ -68,7 +68,7 @@
       "gridPos": {"h": 8, "w": 12, "x": 0, "y": 14},
       "id": 6,
       "options": {"legend": {"displayMode": "list", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
-      "targets": [{"editorMode": "code", "expr": "histogram_quantile(0.95, sum by (node, kind, le) (rate(oncache_reconcile_duration_seconds_bucket{node=~\"$node\"}[5m])))", "legendFormat": "{{node}} {{kind}} p95", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "histogram_quantile(0.95, sum by (cluster, node, kind, le) (rate(oncache_reconcile_duration_seconds_bucket{cluster=~\"$cluster\",node=~\"$node\"}[5m])))", "legendFormat": "{{cluster}} {{node}} {{kind}} p95", "range": true, "refId": "A"}],
       "title": "Reconciliation p95 duration",
       "type": "timeseries"
     },
@@ -78,7 +78,7 @@
       "gridPos": {"h": 8, "w": 6, "x": 12, "y": 14},
       "id": 7,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_heartbeat_fresh{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_heartbeat_fresh{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Heartbeat fresh",
       "type": "stat"
     },
@@ -88,7 +88,7 @@
       "gridPos": {"h": 8, "w": 6, "x": 18, "y": 14},
       "id": 8,
       "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_kube_api_healthy{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_kube_api_healthy{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Kubernetes API fresh",
       "type": "stat"
     },
@@ -98,9 +98,19 @@
       "gridPos": {"h": 5, "w": 8, "x": 0, "y": 22},
       "id": 9,
       "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "showPercentChange": false, "textMode": "auto"},
-      "targets": [{"editorMode": "code", "expr": "oncache_agent_intentionally_disabled{node=~\"$node\"}", "legendFormat": "{{node}}", "range": true, "refId": "A"}],
+      "targets": [{"editorMode": "code", "expr": "oncache_agent_intentionally_disabled{cluster=~\"$cluster\",node=~\"$node\"}", "legendFormat": "{{cluster}} {{node}}", "range": true, "refId": "A"}],
       "title": "Intentional disablement (1 = configured off)",
       "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"align": "auto", "cellOptions": {"type": "auto"}, "inspect": false}, "mappings": [], "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}]}}, "overrides": []},
+      "gridPos": {"h": 6, "w": 24, "x": 0, "y": 27},
+      "id": 10,
+      "options": {"showHeader": true},
+      "targets": [{"editorMode": "code", "expr": "(time() - oncache_agent_failure_timestamp_seconds{cluster=~\"$cluster\",node=~\"$node\"}) < 600", "format": "table", "instant": true, "legendFormat": "", "refId": "A"}],
+      "title": "Recent persisted failure (10-minute alert window)",
+      "type": "table"
     }
   ],
   "refresh": "30s",
@@ -109,7 +119,8 @@
   "templating": {
     "list": [
       {"current": {"selected": true, "text": "Prometheus", "value": "prometheus"}, "hide": 0, "includeAll": false, "label": "Prometheus", "multi": false, "name": "datasource", "options": [], "query": "prometheus", "refresh": 1, "regex": "", "type": "datasource"},
-      {"current": {"selected": true, "text": "All", "value": ".*"}, "datasource": {"type": "prometheus", "uid": "${datasource}"}, "definition": "label_values(oncache_agent_ready, node)", "includeAll": true, "allValue": ".*", "label": "Node", "multi": true, "name": "node", "options": [], "query": "label_values(oncache_agent_ready, node)", "refresh": 1, "regex": "", "sort": 1, "type": "query"}
+      {"current": {"selected": true, "text": "All", "value": ".*"}, "datasource": {"type": "prometheus", "uid": "${datasource}"}, "definition": "label_values(oncache_agent_ready, cluster)", "includeAll": true, "allValue": ".*", "label": "Cluster", "multi": true, "name": "cluster", "options": [], "query": "label_values(oncache_agent_ready, cluster)", "refresh": 1, "regex": "", "sort": 1, "type": "query"},
+      {"current": {"selected": true, "text": "All", "value": ".*"}, "datasource": {"type": "prometheus", "uid": "${datasource}"}, "definition": "label_values(oncache_agent_ready{cluster=~\"$cluster\"}, node)", "includeAll": true, "allValue": ".*", "label": "Node", "multi": true, "name": "node", "options": [], "query": "label_values(oncache_agent_ready{cluster=~\"$cluster\"}, node)", "refresh": 1, "regex": "", "sort": 1, "type": "query"}
     ]
   },
   "time": {"from": "now-1h", "to": "now"},

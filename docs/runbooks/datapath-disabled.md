@@ -6,13 +6,14 @@ Alert: `FNCacheDatapathDisabled`
 
 ```promql
 oncache_datapath_enabled == 0
-and on(node) (oncache_agent_intentionally_disabled == 0)
-and on(node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)
+and on(cluster, node) (oncache_agent_intentionally_disabled == 0)
+and on(cluster, node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)
 ```
 
 ## Relevant logs
 
-Filter Agent and reconcile JSON logs by `node`. Inspect `reason`, `class`,
+Use the `cluster` and `node` labels in metrics. Filter Agent and reconcile JSON
+logs by `node`. Inspect `reason`, `class`,
 `generation`, `kind`, `attempt`, and `error`. The readiness reason metric is
 `oncache_agent_ready_reason`.
 

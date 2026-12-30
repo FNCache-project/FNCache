@@ -5,12 +5,13 @@ Alert: `FNCacheAPIStale`
 ## PromQL
 
 ```promql
-oncache_kube_api_healthy == 0 and on(node) (oncache_agent_intentionally_disabled == 0)
+oncache_kube_api_healthy == 0 and on(cluster, node) (oncache_agent_intentionally_disabled == 0)
 ```
 
 ## Relevant logs
 
-Filter Agent and Kubernetes integration logs by `node`. Inspect `component`,
+Use the `cluster` and `node` labels in metrics. Filter Agent and Kubernetes
+integration logs by `node`. Inspect `component`,
 `reason`, `class`, `generation`, and `error`; use `kind` and resource fields
 when present.
 

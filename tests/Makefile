@@ -92,6 +92,12 @@ observability-test:
 	jq -e . "$(OBSERVABILITY_DIR)/dashboards/datapath.json" >/dev/null
 	promtool check rules "$(OBSERVABILITY_DIR)/prometheus-rules.yaml"
 	@set -eu; \
+		dashboard_rules="$$(mktemp)"; \
+		trap 'rm -f "$$dashboard_rules"' EXIT; \
+		for dashboard in "$(OBSERVABILITY_DIR)/dashboards/overview.json" "$(OBSERVABILITY_DIR)/dashboards/datapath.json"; do \
+			jq -c '[.panels[].targets[].expr] | to_entries | {groups: [{name: "fncache-dashboard-queries", rules: map({alert: ("DashboardQuery" + (.key | tostring)), expr: .value})}]}' "$$dashboard" >"$$dashboard_rules"; \
+			promtool check rules "$$dashboard_rules"; \
+		done; \
 		rules="$(OBSERVABILITY_DIR)/prometheus-rules.yaml"; \
 		files="$$(sed -n 's#.*docs/runbooks/##p' "$$rules" | sort -u)"; \
 		test -n "$$files"; \
@@ -160,11 +166,26 @@ helm-test:
 		grep -Fq 'kind: NetworkPolicy' "$$rendered"; \
 		grep -Fq 'kubernetes.io/metadata.name: monitoring' "$$rendered"; \
 		grep -Fq 'targetLabel: node' "$$rendered"; \
+		grep -Fq 'targetLabel: cluster' "$$rendered"; \
+		grep -Fq 'replacement: "oncache"' "$$rendered"; \
 		grep -Fq 'kind: PrometheusRule' "$$rendered"; \
 		grep -Fq 'release: prometheus' "$$rendered"; \
 		grep -Fq 'FNCacheAgentNotReady' "$$rendered"; \
 		grep -Fq 'FNCacheBPFAdjustmentError' "$$rendered"; \
-		grep -Fq 'oncache_agent_ready{node=~' "$$rendered"; \
+		grep -Fq 'oncache_agent_failure_timestamp_seconds' "$$rendered"; \
+		grep -Fq 'oncache_agent_ready{cluster=~' "$$rendered"; \
+		"$(HELM)" template oncache "$(CHART_DIR)" \
+			--set metrics.enabled=true \
+			--set metrics.serviceMonitor.enabled=true \
+			--set monitoring.clusterName=cluster-west >"$$rendered"; \
+		grep -Fq 'replacement: "cluster-west"' "$$rendered"; \
+		long_release="$$(printf '%063d' 0 | tr '0' 'a')"; \
+		long_dashboard_name="$$(printf '%s' "$$long_release" | cut -c 1-52)-dashboards"; \
+		"$(HELM)" template oncache "$(CHART_DIR)" \
+			--set-string "fullnameOverride=$$long_release" \
+			--set monitoring.dashboards.enabled=true >"$$rendered"; \
+		grep -Fq "name: $$long_release" "$$rendered"; \
+		grep -Fq "name: $$long_dashboard_name" "$$rendered"; \
 		"$(HELM)" template oncache "$(CHART_DIR)" \
 			--set config.server.listenAddress=:9191 \
 			--set metrics.port=9191 \

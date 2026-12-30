@@ -95,12 +95,21 @@ func classifyScan(level ScanLevel, actual reconcile.ActualState, err error) Scan
 		result.DriftReason = "OWNERSHIP_CONFLICT"
 		return result
 	}
-	if actual.Control.Verified && actual.Control.Enabled && (len(actual.Programs) < 4 || len(actual.Maps) < 8 || !actual.FlannelRule.Present) {
-		result.Critical = true
-		result.InvalidateEpoch = true
-		result.Reason = "DATAPATH_STATE_INCOMPLETE"
-		result.DatapathDrift = true
-		result.DriftReason = "STATE_MISMATCH"
+	if actual.Control.Verified && actual.Control.Enabled {
+		switch {
+		case !actual.FlannelRule.Present || !actual.FlannelRule.JumpsPresent:
+			result.Critical = true
+			result.InvalidateEpoch = true
+			result.Reason = "DATAPATH_STATE_INCOMPLETE"
+			result.DatapathDrift = true
+			result.DriftReason = "MARKER_DRIFT"
+		case len(actual.Programs) < 4 || len(actual.Maps) < 8:
+			result.Critical = true
+			result.InvalidateEpoch = true
+			result.Reason = "DATAPATH_STATE_INCOMPLETE"
+			result.DatapathDrift = true
+			result.DriftReason = "STATE_MISMATCH"
+		}
 	}
 	return result
 }

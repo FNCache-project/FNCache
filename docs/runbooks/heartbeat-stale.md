@@ -5,12 +5,13 @@ Alert: `FNCacheHeartbeatStale`
 ## PromQL
 
 ```promql
-oncache_heartbeat_fresh == 0 and on(node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)
+((oncache_heartbeat_fresh == 0 and on(cluster, node) (oncache_agent_state{state=~"Ready|Degraded"} == 1)) or (time() - oncache_agent_failure_timestamp_seconds{reason="HEARTBEAT_STALE"} < 600)) and on(cluster, node) (oncache_agent_intentionally_disabled == 0)
 ```
 
 ## Relevant logs
 
-Filter Agent JSON logs by `component="agent"` and `node`. Inspect `reason`,
+Use the `cluster` and `node` labels in metrics. Filter Agent JSON logs by
+`component="agent"` and `node`. Inspect `reason`,
 `class`, `generation`, and `error`, especially health failure/recovery and
 runtime failure events.
 
@@ -33,4 +34,5 @@ runtime failure events.
 Correct the underlying Agent or node health failure and allow the Agent to
 refresh its heartbeat. Do not manually write the control Map. If the datapath
 was disabled for safety, preserve Flannel fallback until the heartbeat is fresh
-and readiness returns to 1.
+and readiness returns to 1. A persisted failure timestamp may keep the alert
+active for up to ten minutes after recovery.
