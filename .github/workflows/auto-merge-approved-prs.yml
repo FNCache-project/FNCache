@@ -1,0 +1,91 @@
+name: Queue eligible pull requests for auto-merge
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-merge-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  enable-auto-merge:
+    if: >-
+      github.event.pull_request.base.ref == 'master' &&
+      github.event.pull_request.draft == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Enable GitHub auto-merge
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const { repository } = await github.graphql(
+              `query ($owner: String!, $name: String!, $number: Int!) {
+                repository(owner: $owner, name: $name) {
+                  pullRequest(number: $number) {
+                    id
+                    number
+                    state
+                    isDraft
+                    baseRefName
+                    autoMergeRequest {
+                      enabledAt
+                      mergeMethod
+                    }
+                  }
+                }
+              }`,
+              {
+                owner: context.repo.owner,
+                name: context.repo.repo,
+                number: context.issue.number,
+              },
+            );
+
+            const pullRequest = repository?.pullRequest;
+            if (
+              !pullRequest ||
+              pullRequest.state !== 'OPEN' ||
+              pullRequest.isDraft ||
+              pullRequest.baseRefName !== 'master'
+            ) {
+              core.info('The pull request is no longer eligible for auto-merge.');
+              return;
+            }
+
+            if (pullRequest.autoMergeRequest) {
+              core.info(`Auto-merge is already enabled for #${pullRequest.number}.`);
+              return;
+            }
+
+            await github.graphql(
+              `mutation ($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+                enablePullRequestAutoMerge(
+                  input: {
+                    pullRequestId: $pullRequestId
+                    mergeMethod: $mergeMethod
+                  }
+                ) {
+                  pullRequest {
+                    number
+                    autoMergeRequest {
+                      enabledAt
+                      mergeMethod
+                    }
+                  }
+                }
+              }`,
+              {
+                pullRequestId: pullRequest.id,
+                mergeMethod: 'MERGE',
+              },
+            );
+
+            core.notice(`Enabled GitHub auto-merge for #${pullRequest.number}.`);
