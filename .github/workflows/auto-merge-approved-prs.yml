@@ -2,7 +2,7 @@ name: Queue eligible pull requests for auto-merge
 
 on:
   pull_request_target:
-    types: [opened, reopened, synchronize, ready_for_review]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
 
 permissions:
   contents: write
@@ -16,6 +16,7 @@ jobs:
   enable-auto-merge:
     if: >-
       github.event.pull_request.base.ref == 'master' &&
+      (github.event.action != 'edited' || github.event.changes.base != null) &&
       github.event.pull_request.draft == false
     runs-on: ubuntu-24.04
     timeout-minutes: 5
