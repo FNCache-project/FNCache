@@ -78,6 +78,11 @@ jobs:
       - name: Run tests with race detection
         run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
 
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          files: ./coverage.out
+
   go-build:
     name: Build Go packages
     runs-on: ubuntu-24.04
