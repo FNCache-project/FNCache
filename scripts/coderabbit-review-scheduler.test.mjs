@@ -8,6 +8,7 @@ import {
   createEmptyState,
   enqueueManualReview,
   expireUnresolvedAttempts,
+  hasActiveAttempt,
   nextAvailableAt,
   parseRecoveryAt,
   reconcileQueue,
@@ -83,6 +84,17 @@ test('manual maintainer request can queue a completed PR again', () => {
   assert.equal(state.queue.length, 1);
   assert.equal(state.queue[0].headSha, 'new');
   assert.equal(state.queue[0].requestedBy, 'maintainer');
+});
+
+test('an active reservation deduplicates the corresponding review-ready label event', () => {
+  const state = createEmptyState(now);
+  state.attempts.push({
+    number: 18,
+    status: 'submitted',
+    labelAddedAt: new Date(now - 1000).toISOString(),
+  });
+  assert.equal(hasActiveAttempt(state, 18), true);
+  assert.equal(hasActiveAttempt(state, 19), false);
 });
 
 test('reconciliation recovers a missed manual label event for an already completed PR', () => {

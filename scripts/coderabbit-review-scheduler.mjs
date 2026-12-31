@@ -208,6 +208,12 @@ function isQuotaReservation(attempt) {
   return ['reserved', 'submitted', 'confirmed', 'unknown'].includes(attempt.status);
 }
 
+export function hasActiveAttempt(state, number) {
+  return state.attempts.some(
+    (attempt) => attempt.number === number && ['reserved', 'submitted', 'unknown'].includes(attempt.status),
+  );
+}
+
 function pushAttempt(state, attempt) {
   state.attempts.push(attempt);
   if (state.attempts.length > 500) state.attempts.splice(0, state.attempts.length - 500);
@@ -581,7 +587,7 @@ async function processManualEvent(state, event, eventName, pulls, now) {
     const requestedAt = asDate(pull.updated_at, now);
     enqueueManualReview(state, pull.number, pull.head?.sha ?? '', requestedAt, event.sender?.login ?? 'label request');
     if (pull.draft) return;
-    if (!state.attempts.some((attempt) => attempt.number === pull.number && attempt.labelAddedAt === event.pull_request.updated_at)) {
+    if (!hasActiveAttempt(state, pull.number)) {
       pushAttempt(state, {
         id: 'label-' + pull.number + '-' + requestedAt,
         number: pull.number,
@@ -749,7 +755,7 @@ export async function runScheduler({ env = process.env, now = Date.now() } = {})
     if (currentNow < currentRetry) break;
     const item = state.queue.find((entry) =>
       !entry.draft &&
-      !state.attempts.some((attempt) => attempt.number === entry.number && ['reserved', 'submitted', 'unknown'].includes(attempt.status)),
+      !hasActiveAttempt(state, entry.number),
     );
     if (!item || asDate(item.next_retry_at, 0) > currentNow) break;
     const pull = openPulls.find((candidate) => candidate.number === item.number);
