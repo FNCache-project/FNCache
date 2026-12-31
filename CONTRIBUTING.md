@@ -109,3 +109,7 @@ Every pull request should explain:
 - whether the BPF ABI, Maps, TC ownership, or fallback behavior is affected.
 
 Keep documentation, tests, and behavior changes consistent within the same pull request. Clearly state why any test was not run.
+
+# CodeRabbit AI review scheduling
+
+The repository queues eligible pull requests for one CodeRabbit review and respects the shared free review window. Drafts wait until marked ready. Maintainers can request another pass by commenting `/coderabbit-review` on an open pull request. See [the scheduler guide](.github/CODERABBIT_REVIEW_SCHEDULER.md) for queue behavior, limits, and troubleshooting.
