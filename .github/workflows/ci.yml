@@ -115,6 +115,11 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v7
+        with:
+          files: ./coverage.out
+
   go-build:
     name: Build Go packages
     runs-on: ubuntu-24.04
