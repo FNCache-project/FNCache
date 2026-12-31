@@ -1,4 +1,4 @@
-name: Publish FNCache runtime image and chart
+name: Validate and publish FNCache release
 
 on:
   push:
@@ -7,93 +7,273 @@ on:
 
 permissions:
   contents: read
-  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   IMAGE_NAME: ghcr.io/fncache-project/fncache-agent
 
 jobs:
-  publish:
-    name: Build and publish runtime image
+  validate:
+    name: Validate release inputs
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.release.outputs.release_tag }}
+      chart_version: ${{ steps.release.outputs.chart_version }}
 
     steps:
-      - name: Check out source
+      - name: Check out release source
         uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      - name: Validate release tag
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RELEASE_TAG}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Release tag '${RELEASE_TAG}' must be a v-prefixed semantic version"
+            exit 1
+          fi
+
+          chart_version="${RELEASE_TAG#v}"
+          echo "release_tag=${RELEASE_TAG}" >> "${GITHUB_OUTPUT}"
+          echo "chart_version=${chart_version}" >> "${GITHUB_OUTPUT}"
+
+      - name: Lint and package release chart
+        env:
+          RELEASE_TAG: ${{ steps.release.outputs.release_tag }}
+          CHART_VERSION: ${{ steps.release.outputs.chart_version }}
+        run: |
+          set -euo pipefail
+          helm lint charts/oncache --set "image.tag=${RELEASE_TAG}"
+          mkdir -p "${RUNNER_TEMP}/release-chart"
+          helm package charts/oncache \
+            --version "${CHART_VERSION}" \
+            --app-version "${RELEASE_TAG}" \
+            --destination "${RUNNER_TEMP}/release-chart"
+
+          chart_archive="${RUNNER_TEMP}/release-chart/oncache-${CHART_VERSION}.tgz"
+          helm template fncache "${chart_archive}" > "${RUNNER_TEMP}/release-chart/rendered.yaml"
+          image_count="$(grep -F -c "image: \"${IMAGE_NAME}:${RELEASE_TAG}\"" "${RUNNER_TEMP}/release-chart/rendered.yaml" || true)"
+          if [[ "${image_count}" != 1 ]]; then
+            echo "::error::Packaged chart must render exactly one image reference to ${IMAGE_NAME}:${RELEASE_TAG}"
+            cat "${RUNNER_TEMP}/release-chart/rendered.yaml"
+            exit 1
+          fi
+
+      - name: Upload validated Helm chart
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-chart
+          path: ${{ runner.temp }}/release-chart/oncache-${{ steps.release.outputs.chart_version }}.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  build:
+    name: Build release image archive
+    needs: validate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Set build timestamp
+        id: build_info
+        run: echo "build_date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "${GITHUB_OUTPUT}"
+
+      - name: Build OCI image archive
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          tags: ${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.release_tag }}
+          outputs: type=oci,name=${{ env.IMAGE_NAME }}:${{ needs.validate.outputs.release_tag }},dest=${{ runner.temp }}/fncache-image.oci.tar
+          build-args: |
+            VERSION=${{ needs.validate.outputs.release_tag }}
+            VCS_REF=${{ github.sha }}
+            BUILD_DATE=${{ steps.build_info.outputs.build_date }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Upload release image archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/fncache-image.oci.tar
+          if-no-files-found: error
+          retention-days: 7
+
+  validate-artifacts:
+    name: Validate release artifacts
+    needs:
+      - validate
+      - build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      image_digest: ${{ steps.verify.outputs.image_digest }}
+
+    steps:
+      - name: Download release image archive
+        uses: actions/download-artifact@v4
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/release-image
+
+      - name: Download validated Helm chart
+        uses: actions/download-artifact@v4
+        with:
+          name: release-chart
+          path: ${{ runner.temp }}/release-chart
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      - name: Install artifact validation tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y skopeo jq
+
+      - name: Validate image and chart artifacts
+        id: verify
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+          CHART_VERSION: ${{ needs.validate.outputs.chart_version }}
+          EXPECTED_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          image_archive="${RUNNER_TEMP}/release-image/fncache-image.oci.tar"
+          chart_archive="${RUNNER_TEMP}/release-chart/oncache-${CHART_VERSION}.tgz"
+          image_ref="oci-archive:${image_archive}:${RELEASE_TAG}"
+
+          test -s "${image_archive}"
+          test -s "${chart_archive}"
+
+          platform="$(skopeo inspect --format '{{.Os}}/{{.Architecture}}' "${image_ref}")"
+          if [[ "${platform}" != "linux/amd64" ]]; then
+            echo "::error::Built image platform is '${platform}', expected linux/amd64"
+            exit 1
+          fi
+
+          image_config="$(skopeo inspect --config "${image_ref}")"
+          jq -e --arg version "${RELEASE_TAG}" \
+            --arg revision "${EXPECTED_REVISION}" \
+            '.config.Labels["org.opencontainers.image.version"] == $version and .config.Labels["org.opencontainers.image.revision"] == $revision' \
+            <<< "${image_config}" >/dev/null
+
+          image_digest="$(skopeo inspect --format '{{.Digest}}' "${image_ref}")"
+          if [[ ! "${image_digest}" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Built image archive returned an invalid digest: ${image_digest}"
+            exit 1
+          fi
+
+          chart_metadata="$(helm show chart "${chart_archive}")"
+          grep -Fxq 'name: oncache' <<< "${chart_metadata}"
+          grep -Fxq "version: ${CHART_VERSION}" <<< "${chart_metadata}"
+          grep -Fxq "appVersion: ${RELEASE_TAG}" <<< "${chart_metadata}"
+          helm lint "${chart_archive}"
+          helm template fncache "${chart_archive}" > "${RUNNER_TEMP}/rendered-release.yaml"
+          image_count="$(grep -F -c "image: \"${IMAGE_NAME}:${RELEASE_TAG}\"" "${RUNNER_TEMP}/rendered-release.yaml" || true)"
+          if [[ "${image_count}" != 1 ]]; then
+            echo "::error::Chart artifact does not render exactly one image reference to ${IMAGE_NAME}:${RELEASE_TAG}"
+            cat "${RUNNER_TEMP}/rendered-release.yaml"
+            exit 1
+          fi
+
+          echo "image_digest=${image_digest}" >> "${GITHUB_OUTPUT}"
+
+  publish:
+    name: Publish validated release artifacts
+    needs:
+      - validate
+      - validate-artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Download release image archive
+        uses: actions/download-artifact@v4
+        with:
+          name: release-image
+          path: ${{ runner.temp }}/release-image
+
+      - name: Download validated Helm chart
+        uses: actions/download-artifact@v4
+        with:
+          name: release-chart
+          path: ${{ runner.temp }}/release-chart
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      - name: Install Skopeo
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y skopeo
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Generate image metadata
-        id: meta
-        uses: docker/metadata-action@v5
-        with:
-          images: ${{ env.IMAGE_NAME }}
-          tags: |
-            type=raw,value=${{ github.ref_name }}
-
-      - name: Validate release image tag
+      - name: Publish exact validated image
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
-          GENERATED_TAGS: ${{ steps.meta.outputs.tags }}
+          RELEASE_TAG: ${{ needs.validate.outputs.release_tag }}
+          IMAGE_DIGEST: ${{ needs['validate-artifacts'].outputs.image_digest }}
         run: |
           set -euo pipefail
-          expected="${IMAGE_NAME}:${RELEASE_TAG}"
-          if ! grep -Fxq "${expected}" <<< "${GENERATED_TAGS}"; then
-            echo "::error::Release tag '${RELEASE_TAG}' was not preserved as the image tag"
-            echo "Generated tags:"
-            printf '%s\n' "${GENERATED_TAGS}"
+          export REGISTRY_AUTH_FILE="${HOME}/.docker/config.json"
+          image_archive="${RUNNER_TEMP}/release-image/fncache-image.oci.tar"
+          image_ref="oci-archive:${image_archive}:${RELEASE_TAG}"
+          remote_ref="docker://${IMAGE_NAME}:${RELEASE_TAG}"
+
+          skopeo copy --all --preserve-digests "${image_ref}" "${remote_ref}"
+          published_digest="$(skopeo inspect --format '{{.Digest}}' "${remote_ref}")"
+          if [[ "${published_digest}" != "${IMAGE_DIGEST}" ]]; then
+            echo "::error::Published image digest ${published_digest} differs from validated digest ${IMAGE_DIGEST}"
             exit 1
           fi
 
-      - name: Build and push image
-        id: build
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          build-args: |
-            VERSION=${{ steps.meta.outputs.version }}
-            VCS_REF=${{ github.sha }}
-            BUILD_DATE=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Publish image digest
-        run: |
           {
             echo "### FNCache runtime image"
             echo
-            echo '${{ env.IMAGE_NAME }}@${{ steps.build.outputs.digest }}'
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "${IMAGE_NAME}@${published_digest}"
+          } >> "${GITHUB_STEP_SUMMARY}"
 
-      - name: Package and publish Helm chart
+      - name: Publish validated Helm chart
         env:
-          RELEASE_TAG: ${{ github.ref_name }}
+          CHART_VERSION: ${{ needs.validate.outputs.chart_version }}
         run: |
           set -euo pipefail
-          chart_version="${RELEASE_TAG#v}"
-          helm lint charts/oncache
-          helm package charts/oncache \
-            --version "${chart_version}" \
-            --app-version "${RELEASE_TAG}" \
-            --destination "${RUNNER_TEMP}"
-          helm template fncache "${RUNNER_TEMP}/oncache-${chart_version}.tgz" > "${RUNNER_TEMP}/rendered.yaml"
-          grep -Fq "image: \"${IMAGE_NAME}:${RELEASE_TAG}\"" "${RUNNER_TEMP}/rendered.yaml"
-          helm push "${RUNNER_TEMP}/oncache-${chart_version}.tgz" \
+          helm push "${RUNNER_TEMP}/release-chart/oncache-${CHART_VERSION}.tgz" \
             oci://ghcr.io/fncache-project/charts
