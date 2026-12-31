@@ -1,3 +1,4 @@
+// CodeQL Default setup smoke test: remove after PR check verification.
 package main
 
 import (
