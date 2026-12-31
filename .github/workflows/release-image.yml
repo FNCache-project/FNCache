@@ -138,13 +138,13 @@ jobs:
 
     steps:
       - name: Download release image archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-image
           path: ${{ runner.temp }}/release-image
 
       - name: Download validated Helm chart
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-chart
           path: ${{ runner.temp }}/release-chart
@@ -219,13 +219,13 @@ jobs:
 
     steps:
       - name: Download release image archive
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-image
           path: ${{ runner.temp }}/release-image
 
       - name: Download validated Helm chart
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: release-chart
           path: ${{ runner.temp }}/release-chart
