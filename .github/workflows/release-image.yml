@@ -73,7 +73,7 @@ jobs:
           fi
 
       - name: Upload validated Helm chart
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-chart
           path: ${{ runner.temp }}/release-chart/oncache-${{ steps.release.outputs.chart_version }}.tgz
@@ -117,7 +117,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Upload release image archive
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release-image
           path: ${{ runner.temp }}/fncache-image.oci.tar
