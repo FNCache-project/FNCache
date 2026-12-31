@@ -30,6 +30,10 @@ helm upgrade --install fncache \
 
 FNCache starts automatically after installation. See the [usage guide](USAGE.md) for details.
 
+## Related paper
+
+[ONCache: A Cache-Based Low-Overhead Container Overlay Network](https://www.usenix.org/conference/nsdi25/presentation/lin-shengkai) — Shengkai Lin et al., USENIX NSDI 2025.
+
 ## License
 
 [![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fareniya%2FFNCache.svg?type=large)](https://app.fossa.com/projects/git%2Bgithub.com%2Fareniya%2FFNCache?ref=badge_large)

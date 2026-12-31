@@ -151,11 +151,27 @@ static __always_inline int check_l4_bound(struct iphdr *iph, void *data_end) {
     return 0;
 }
 
+/* The existing lock also serializes packet-path ingress cache access. */
+static __always_inline struct oncache_policy_lock_v1 *oncache_policy_lock_lookup(void) {
+    __u32 key = 0;
+    return bpf_map_lookup_elem(&policy_lock_map, &key);
+}
+
+static __always_inline int oncache_ingress_snapshot(
+        struct oncache_ingress_v1 *value,
+        struct oncache_policy_lock_v1 *lock,
+        struct oncache_ingress_v1 *snapshot) {
+    if (!value || !lock) return 1;
+
+    bpf_spin_lock(&lock->lock);
+    __builtin_memcpy(snapshot, value, sizeof(*snapshot));
+    bpf_spin_unlock(&lock->lock);
+    return 0;
+}
+
 static __always_inline void oncache_policy_mark_ready(
         struct oncache_action_v1 *action, __u32 ready_mask) {
-    __u32 key = 0;
-    struct oncache_policy_lock_v1 *lock =
-        bpf_map_lookup_elem(&policy_lock_map, &key);
+    struct oncache_policy_lock_v1 *lock = oncache_policy_lock_lookup();
     if (!lock) return;
 
     bpf_spin_lock(&lock->lock);

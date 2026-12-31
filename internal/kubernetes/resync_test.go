@@ -34,18 +34,29 @@ func TestResyncSchedulerEnqueuesCurrentPods(t *testing.T) {
 	if target.Len() != 3 {
 		t.Fatalf("resync queue length = %d, want 3", target.Len())
 	}
-	seen := map[reconcile.ReconcileKind]bool{}
+	seen := map[string]reconcile.ReconcileKey{}
 	for target.Len() > 0 {
 		key, shutdown := target.Get()
 		if shutdown {
 			t.Fatal("queue shut down during resync")
 		}
-		seen[key.Kind] = true
+		seen[key.QueueKey()] = key
 		target.Forget(key)
 		target.Done(key)
 	}
-	if !seen[reconcile.ReconcileGlobal] || !seen[reconcile.ReconcileLocalEndpoint] || !seen[reconcile.ReconcileRemoteEndpoint] {
-		t.Fatalf("unexpected resync kinds: %#v", seen)
+	want := []reconcile.ReconcileKey{
+		{Kind: reconcile.ReconcileGlobal, Name: "node-a"},
+		{Kind: reconcile.ReconcileLocalEndpoint, Namespace: "default", Name: "local", UID: "local"},
+		{Kind: reconcile.ReconcileRemoteEndpoint, Namespace: "default", Name: "remote", UID: "remote"},
+	}
+	if len(seen) != len(want) {
+		t.Fatalf("resync keys = %#v, want %#v", seen, want)
+	}
+	for _, key := range want {
+		got, ok := seen[key.QueueKey()]
+		if !ok || got != key {
+			t.Fatalf("resync key %q = %#v, want %#v", key.QueueKey(), got, key)
+		}
 	}
 	target.ShutDown()
 }

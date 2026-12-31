@@ -1,0 +1,207 @@
+name: M2 privileged integration
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: m2-integration-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  m2-integration:
+    name: M2 BPF, TC, and network namespace integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Prepare evidence directory
+        run: mkdir -p "${RUNNER_TEMP}/m2-evidence"
+
+      - name: Install BPF and network test toolchain
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            clang-18 \
+            llvm-18 \
+            gcc \
+            make \
+            pkg-config \
+            libbpf-dev \
+            libelf-dev \
+            zlib1g-dev \
+            iproute2 \
+            linux-tools-generic \
+            libcap2-bin
+
+      - name: Verify runner capabilities and kernel support
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/m2-evidence
+        run: |
+          set -euo pipefail
+          log_file="${EVIDENCE_DIR}/preflight.log"
+          {
+            echo "UTC time: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Kernel: $(uname -a)"
+            cat /etc/os-release
+            echo "Virtualization: $(systemd-detect-virt --vm)"
+            sudo -n true
+            sudo -n id
+            sudo -n capsh --print
+            sudo -n capsh --has-p=cap_sys_admin
+            sudo -n capsh --has-p=cap_net_admin
+            if sudo -n capsh --has-p=cap_bpf; then
+              echo "CAP_BPF is available"
+            else
+              sudo -n capsh --has-p=cap_sys_admin
+              echo "CAP_BPF is unavailable; CAP_SYS_ADMIN is available for BPF operations"
+            fi
+
+            echo "clang:"
+            /usr/lib/llvm-18/bin/clang --version
+            echo "llc:"
+            /usr/lib/llvm-18/bin/llc --version
+            echo "Go:"
+            go version
+            echo "iproute2:"
+            ip -V
+            tc -V
+
+            bpftool_bin="$(command -v bpftool || true)"
+            if [[ -z "${bpftool_bin}" ]]; then
+              bpftool_bin="$(find /usr/lib -type f -path '/usr/lib/linux-tools*/bpftool' -perm -111 -print -quit)"
+            fi
+            if [[ -z "${bpftool_bin}" ]]; then
+              echo "::error::bpftool was not installed"
+              exit 1
+            fi
+            echo "bpftool: ${bpftool_bin}"
+            sudo -n "${bpftool_bin}" version
+            sudo -n "${bpftool_bin}" feature probe kernel
+
+            if ! mountpoint -q /sys/fs/bpf; then
+              sudo -n mount -t bpf bpf /sys/fs/bpf
+            fi
+            sudo -n test -w /sys/fs/bpf
+
+            probe_map="/sys/fs/bpf/oncache-m2-preflight-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            netns_name="oncache-m2-preflight-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            suffix="${GITHUB_RUN_ID: -6}"
+            host_veth="m2h${suffix}"
+            peer_veth="m2p${suffix}"
+            cleanup_preflight() {
+              sudo -n ip link del "${host_veth}" >/dev/null 2>&1 || true
+              sudo -n ip netns del "${netns_name}" >/dev/null 2>&1 || true
+              sudo -n unlink "${probe_map}" >/dev/null 2>&1 || true
+            }
+            trap cleanup_preflight EXIT
+
+            sudo -n "${bpftool_bin}" map create "${probe_map}" \
+              type array key 4 value 8 entries 1 name oncache_m2
+            sudo -n ip netns add "${netns_name}"
+            sudo -n ip link add "${host_veth}" type veth peer name "${peer_veth}"
+            sudo -n ip link set "${peer_veth}" netns "${netns_name}"
+            sudo -n ip netns exec "${netns_name}" ip link set lo up
+            sudo -n ip netns exec "${netns_name}" ip link set "${peer_veth}" up
+            cleanup_preflight
+            trap - EXIT
+            echo "BPF map creation and network namespace/veth probes passed"
+          } 2>&1 | tee "${log_file}"
+
+      - name: Run M2 BPF and network namespace tests
+        timeout-minutes: 20
+        env:
+          BUILD_ROOT: ${{ runner.temp }}/m2-build
+          EVIDENCE_DIR: ${{ runner.temp }}/m2-evidence
+        run: |
+          set -euo pipefail
+          test_log="${EVIDENCE_DIR}/integration.log"
+          set +e
+          timeout --signal=TERM --kill-after=30s 15m \
+            make -C tests \
+              CC=gcc \
+              CLANG=/usr/lib/llvm-18/bin/clang \
+              LLC=/usr/lib/llvm-18/bin/llc \
+              BUILD_DIR="${BUILD_ROOT}/tests" \
+              INTEGRATION_BUILD_DIR="${BUILD_ROOT}/m2-integration" \
+              RUN="sudo -n" \
+              test-m2-integration 2>&1 | tee "${test_log}"
+          test_status=${PIPESTATUS[0]}
+          set -e
+          exit "${test_status}"
+
+      - name: Capture BPF and network diagnostics
+        if: always()
+        env:
+          EVIDENCE_DIR: ${{ runner.temp }}/m2-evidence
+        run: |
+          set -u
+          log_file="${EVIDENCE_DIR}/diagnostics.log"
+          {
+            echo "Kernel: $(uname -a)"
+            echo "Network namespaces:"
+            sudo -n ip netns list || true
+            bpftool_bin="$(command -v bpftool || true)"
+            if [[ -z "${bpftool_bin}" ]]; then
+              bpftool_bin="$(find /usr/lib -type f -path '/usr/lib/linux-tools*/bpftool' -perm -111 -print -quit)"
+            fi
+            if [[ -n "${bpftool_bin}" ]]; then
+              echo "BPF programs:"
+              sudo -n "${bpftool_bin}" prog show || true
+              echo "BPF maps:"
+              sudo -n "${bpftool_bin}" map show || true
+            fi
+            echo "TC qdiscs:"
+            sudo -n tc -s qdisc show || true
+          } 2>&1 | tee "${log_file}"
+
+      - name: Upload M2 evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: m2-integration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/m2-evidence/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Summarize successful M2 run
+        if: success()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "### M2 privileged integration passed"
+            echo "BPF and network namespace preflight passed; integration logs are attached to this run."
+            echo "Workflow: ${RUN_URL}"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Record failure owner and triage path
+        if: failure()
+        env:
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            echo "### M2 privileged integration failed"
+            echo "Triage owners: @areniya and @Lcos-000 (see .github/CODEOWNERS)."
+            echo "Review the preflight, integration, and diagnostics logs in the attached artifact."
+            echo "Workflow: ${RUN_URL}"
+          } >> "${GITHUB_STEP_SUMMARY}"

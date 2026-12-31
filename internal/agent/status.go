@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/cat-cc-Lcos/FNCache/internal/kubernetes"
 	"github.com/cat-cc-Lcos/FNCache/internal/observability"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
@@ -12,13 +13,12 @@ import (
 // value that was published. It only reads agent-owned state: all BPF and
 // Kubernetes observations are produced by background workers and copied into
 // the snapshot when those workers finish.
-func (r *DynamicRuntime) Status(_ context.Context) observability.Snapshot {
+func (r *DynamicRuntime) Status(ctx context.Context) observability.Snapshot {
 	snapshot := unavailableSnapshot()
 	if r == nil {
 		return snapshot
 	}
 	r.statusPublishMu.Lock()
-	defer r.statusPublishMu.Unlock()
 
 	snapshot.State = reconcile.AgentBootstrapping
 	snapshot.Reason = ""
@@ -30,6 +30,9 @@ func (r *DynamicRuntime) Status(_ context.Context) observability.Snapshot {
 	}
 	if r.observer != nil {
 		snapshot.KnownLinks = len(r.observer.KnownLinks())
+	}
+	if r.store != nil {
+		snapshot.RemotePods = kubernetes.ReportRemotePods(r.store.Snapshot(), r.config.NodeName)
 	}
 
 	if r.healthEpoch != nil && snapshot.State == reconcile.AgentReady {
@@ -54,15 +57,26 @@ func (r *DynamicRuntime) Status(_ context.Context) observability.Snapshot {
 	snapshot.Ready = snapshot.State == reconcile.AgentReady && snapshot.HealthReady()
 	if snapshot.Ready {
 		snapshot.Reason = ""
-	} else if snapshot.State == reconcile.AgentReady && datapathReason != "" && !snapshot.DatapathEnabled {
-		snapshot.Reason = datapathReason
-	} else if snapshot.State == reconcile.AgentDisabled && datapathReason != "" && !snapshot.DatapathEnabled {
+	} else if datapathReason != "" && !snapshot.DatapathEnabled && (snapshot.State == reconcile.AgentReady || snapshot.State == reconcile.AgentDisabled || snapshot.State == reconcile.AgentDegraded) {
 		snapshot.Reason = datapathReason
 	} else if snapshot.Reason == "" {
 		snapshot.Reason = readinessReason(snapshot)
 	}
 	if r.snapshots != nil {
 		r.snapshots.Update(snapshot)
+	}
+	var events []observability.Event
+	if r.hasStatus {
+		events = healthTransitionEvents(r.lastStatus, snapshot, r.lastKnownGeneration())
+	}
+	r.lastStatus = snapshot
+	r.hasStatus = true
+	queued := r.queueHealthEvents(ctx, events)
+	r.statusPublishMu.Unlock()
+	if !queued {
+		for _, event := range events {
+			logEvent(ctx, r.logger, event)
+		}
 	}
 	return snapshot
 }
@@ -78,6 +92,27 @@ func (r *DynamicRuntime) SnapshotStore() *observability.SnapshotStore {
 func (r *DynamicRuntime) HTTPAddress() string { return r.config.Server.ListenAddress }
 
 func (r *DynamicRuntime) DebugStateEnabled() bool { return r.config.Features.DebugState }
+
+func (r *DynamicRuntime) currentGeneration() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.statusMu.RLock()
+	defer r.statusMu.RUnlock()
+	return r.datapathGeneration
+}
+
+func (r *DynamicRuntime) lastKnownGeneration() uint64 {
+	if r == nil {
+		return 0
+	}
+	r.statusMu.RLock()
+	defer r.statusMu.RUnlock()
+	if r.datapathGeneration != 0 {
+		return r.datapathGeneration
+	}
+	return r.lastDatapathGeneration
+}
 
 func unavailableSnapshot() observability.Snapshot {
 	return observability.Snapshot{
@@ -98,7 +133,20 @@ func (r *DynamicRuntime) setDatapathStatus(ready bool, generation uint64) {
 	r.statusMu.Lock()
 	r.datapathReady = ready
 	r.datapathGeneration = generation
+	if generation != 0 {
+		r.lastDatapathGeneration = generation
+	}
 	r.datapathReason = ""
+	r.statusMu.Unlock()
+}
+
+func (r *DynamicRuntime) recordCommittedGeneration(generation uint64) {
+	if r == nil || generation == 0 {
+		return
+	}
+	r.statusMu.Lock()
+	r.datapathGeneration = generation
+	r.lastDatapathGeneration = generation
 	r.statusMu.Unlock()
 }
 

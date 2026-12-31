@@ -23,6 +23,11 @@ func TestMetricsExposeParseableCompatibleFamilies(t *testing.T) {
 		APIHealthy:      true,
 		HeartbeatFresh:  true,
 		QueueDepth:      2,
+		RemotePods: reconcile.RemotePodReport{
+			Ready:   2,
+			Pending: 1,
+			Reasons: map[string]int{reconcile.RemoteReasonNodeMissing: 1},
+		},
 	})
 	m, err := newMetrics(store.Snapshot, buildInfo{version: "v-test", revision: "abc123", goVersion: "go-test"})
 	if err != nil {
@@ -39,6 +44,7 @@ func TestMetricsExposeParseableCompatibleFamilies(t *testing.T) {
 		metricHeartbeatFresh:     true,
 		metricAgentReady:         true,
 		metricAgentReadyReason:   true,
+		metricRemotePods:         true,
 		metricBuildInfo:          true,
 	}
 	if len(families) != len(wantNames) {
@@ -71,6 +77,15 @@ func TestMetricsExposeParseableCompatibleFamilies(t *testing.T) {
 	assertMetricValue(t, families[metricHeartbeatFresh], nil, 1)
 	assertMetricValue(t, families[metricAgentReady], nil, 1)
 	assertMetricValue(t, families[metricAgentReadyReason], map[string]string{"reason": readinessReasonNone}, 1)
+	assertMetricValue(t, families[metricRemotePods], map[string]string{"status": string(reconcile.RemotePodReady), "reason": "NONE"}, 2)
+	assertMetricValue(t, families[metricRemotePods], map[string]string{"status": string(reconcile.RemotePodPending), "reason": reconcile.RemoteReasonNodeMissing}, 1)
+	for _, metric := range families[metricRemotePods].GetMetric() {
+		for _, label := range metric.GetLabel() {
+			if label.GetName() == "uid" || label.GetName() == "namespace" {
+				t.Fatalf("remote Pod metric exposed identity label %q", label.GetName())
+			}
+		}
+	}
 	if got := len(families[metricAgentReadyReason].GetMetric()); got != len(readinessReasons) {
 		t.Fatalf("readiness reason series = %d, want %d", got, len(readinessReasons))
 	}

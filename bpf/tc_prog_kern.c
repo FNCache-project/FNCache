@@ -159,9 +159,22 @@ int tc_masq(struct __sk_buff *ctx) {
         goto out;
     }
 
+    // The cached outer checksum covers the original encapsulated payload.
+    // The fast path reuses only the outer header, so non-zero checksums are
+    // not safe to preserve after replacing the packet contents.
+    __be16 cached_udp_check;
+    __builtin_memcpy(&cached_udp_check,
+                     egressinfo_->outer_header + UDP_CSUM_OFF,
+                     sizeof(cached_udp_check));
+    if (cached_udp_check != 0) goto out;
+
     // Check for restore cache
     struct oncache_ingress_v1* ingressinfo_ = bpf_map_lookup_elem(&ingress_cache, &iphdr->saddr);
-    if (!ingressinfo_ || oncache_mac_is_zero(ingressinfo_->src_mac)) {
+    struct oncache_policy_lock_v1 *ingress_lock = oncache_policy_lock_lookup();
+    struct oncache_ingress_v1 ingress_snapshot = {};
+    if (oncache_ingress_snapshot(ingressinfo_, ingress_lock,
+                                 &ingress_snapshot) ||
+        oncache_mac_is_zero(ingress_snapshot.src_mac)) {
         oncache_stat_inc(ONCACHE_STAT_MASQ_INGRESS_NOT_READY);
         goto out;
     }
@@ -250,14 +263,22 @@ int tc_restore(struct __sk_buff *ctx) {
     }
 
     // Only mark traffic from a known remote Pod to a known local endpoint.
+    // The outer source must also match the Pod's registered remote NodeIP.
     // Unknown and unsupported flows must remain untouched for Flannel.
-    if (!bpf_map_lookup_elem(&egressip_cache, &inner_iph->saddr)) {
+    __be32 *nodeip_ =
+        bpf_map_lookup_elem(&egressip_cache, &inner_iph->saddr);
+    if (!nodeip_) {
         oncache_stat_inc(ONCACHE_STAT_RESTORE_EGRESSIP_MISS);
         goto out;
     }
+    if (*nodeip_ != outer_iph->saddr) goto out;
     struct oncache_ingress_v1 *ingressinfo_ =
         bpf_map_lookup_elem(&ingress_cache, &inner_iph->daddr);
-    if (!ingressinfo_ || oncache_mac_is_zero(ingressinfo_->src_mac)) {
+    struct oncache_policy_lock_v1 *ingress_lock = oncache_policy_lock_lookup();
+    struct oncache_ingress_v1 ingress_snapshot = {};
+    if (oncache_ingress_snapshot(ingressinfo_, ingress_lock,
+                                 &ingress_snapshot) ||
+        oncache_mac_is_zero(ingress_snapshot.src_mac)) {
         oncache_stat_inc(ONCACHE_STAT_RESTORE_POD_NOT_READY);
         goto out;
     }
@@ -272,7 +293,8 @@ int tc_restore(struct __sk_buff *ctx) {
     }
 #endif
     ///////////////////////// Restore the Packet /////////////////////////
-    if (!oncache_redirect_target_valid(ingressinfo_->ifindex, (__u32)ctx->ifindex)) {
+    if (!oncache_redirect_target_valid(ingress_snapshot.ifindex,
+                                      (__u32)ctx->ifindex)) {
         goto out;
     }
 
@@ -288,12 +310,12 @@ int tc_restore(struct __sk_buff *ctx) {
         goto out;
     }
     // Change MAC to masqed MAC
-    if (bpf_skb_store_bytes(ctx, 0, ingressinfo_->dst_mac, ETH_ALEN, 0) < 0 ||
-        bpf_skb_store_bytes(ctx, ETH_ALEN, ingressinfo_->src_mac, ETH_ALEN, 0) < 0) {
+    if (bpf_skb_store_bytes(ctx, 0, ingress_snapshot.dst_mac, ETH_ALEN, 0) < 0 ||
+        bpf_skb_store_bytes(ctx, ETH_ALEN, ingress_snapshot.src_mac, ETH_ALEN, 0) < 0) {
         action = TC_ACT_SHOT;
         goto out;
     }
-    action = bpf_redirect(ingressinfo_->ifindex, 0);
+    action = bpf_redirect(ingress_snapshot.ifindex, 0);
     if (action != TC_ACT_REDIRECT) action = TC_ACT_SHOT;
 out:
     return action;
@@ -319,15 +341,14 @@ int tc_init_in(struct __sk_buff *ctx) {
     // complete ingress learning safely.
     if ((iphdr->tos & ONCACHE_MISS_MASK) != ONCACHE_MISS_MASK &&
         !bpf_map_lookup_elem(&egressip_cache, &iphdr->saddr)) goto out;
-    ///////////////////////// Header/ifindex Learning ////////////////////
+    ///////////////////////// Endpoint validation //////////////////////
     struct oncache_ingress_v1* ingressinfo_ = bpf_map_lookup_elem(&ingress_cache, &iphdr->daddr);
     if (!ingressinfo_) {
         oncache_stat_inc(ONCACHE_STAT_INIT_IN_ENDPOINT_MISS);
         goto out;
-    } else {
-        __builtin_memcpy(ingressinfo_->dst_mac, eth->h_dest, ETH_ALEN);
-        __builtin_memcpy(ingressinfo_->src_mac, eth->h_source, ETH_ALEN);
     }
+    // The control plane seeds endpoint MACs from resolved links. Packet-supplied
+    // MACs are untrusted and must not replace that identity in the cache.
 
 #ifdef ENABLENP
     ///////////////////////// Policy Learning /////////////////////////

@@ -1,0 +1,126 @@
+name: Queue eligible pull requests for auto-merge
+
+on:
+  workflow_dispatch:
+
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: auto-merge-pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  enable-auto-merge:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/master') ||
+      (github.event_name == 'pull_request_target' &&
+      github.event.pull_request.base.ref == 'master' &&
+      (github.event.action != 'edited' || github.event.changes.base != null) &&
+      github.event.pull_request.draft == false)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Enable GitHub auto-merge
+        uses: actions/github-script@v9
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const isCatchUp = context.eventName === 'workflow_dispatch';
+            const candidates = isCatchUp
+              ? await github.paginate(github.rest.pulls.list, {
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  state: 'open',
+                  base: 'master',
+                  per_page: 100,
+                })
+              : [context.payload.pull_request];
+
+            if (candidates.length === 0) {
+              core.info('No open pull requests target master.');
+              return;
+            }
+
+            const getPullRequest = `query ($owner: String!, $name: String!, $number: Int!) {
+              repository(owner: $owner, name: $name) {
+                pullRequest(number: $number) {
+                  id
+                  number
+                  state
+                  isDraft
+                  baseRefName
+                  autoMergeRequest {
+                    enabledAt
+                    mergeMethod
+                  }
+                }
+              }
+            }`;
+
+            const enableAutoMerge = `mutation ($pullRequestId: ID!, $mergeMethod: PullRequestMergeMethod!) {
+              enablePullRequestAutoMerge(
+                input: {
+                  pullRequestId: $pullRequestId
+                  mergeMethod: $mergeMethod
+                }
+              ) {
+                pullRequest {
+                  number
+                  autoMergeRequest {
+                    enabledAt
+                    mergeMethod
+                  }
+                }
+              }
+            }`;
+
+            const failures = [];
+            for (const candidate of candidates) {
+              const { repository } = await github.graphql(getPullRequest, {
+                owner: context.repo.owner,
+                name: context.repo.repo,
+                number: candidate.number,
+              });
+              const pullRequest = repository?.pullRequest;
+
+              if (
+                !pullRequest ||
+                pullRequest.state !== 'OPEN' ||
+                pullRequest.isDraft ||
+                pullRequest.baseRefName !== 'master'
+              ) {
+                core.info(`Skipping ineligible pull request #${candidate.number}.`);
+                continue;
+              }
+
+              if (pullRequest.autoMergeRequest) {
+                core.info(`Auto-merge is already enabled for #${pullRequest.number}.`);
+                continue;
+              }
+
+              try {
+                await github.graphql(enableAutoMerge, {
+                  pullRequestId: pullRequest.id,
+                  mergeMethod: 'MERGE',
+                });
+                core.notice(`Enabled GitHub auto-merge for #${pullRequest.number}.`);
+              } catch (error) {
+                if (/already enabled/i.test(error.message)) {
+                  core.info(`Auto-merge is already enabled for #${pullRequest.number}.`);
+                  continue;
+                }
+
+                failures.push(`#${pullRequest.number}: ${error.message}`);
+                core.error(`Failed to enable auto-merge for #${pullRequest.number}: ${error.message}`);
+              }
+            }
+
+            if (failures.length > 0) {
+              core.setFailed(`Failed to enable auto-merge: ${failures.join('; ')}`);
+            }

@@ -69,6 +69,39 @@ func TestMarkerRuleManagerReplacesOwnedDrift(t *testing.T) {
 	}
 }
 
+func TestMarkerRuleManagerReplacesDriftAtRecordedLine(t *testing.T) {
+	spec := MarkerRuleSpec{Chain: "ONCACHE", Comment: "oncache:install-a"}
+	drifted := strings.Replace(markerRuleLine(spec), "0x08/0x08", "0x01/0x01", 1)
+	output := "-N ONCACHE\n-A ONCACHE -j ACCEPT\n" + drifted + "\n" + markerHookRuleLine(spec) + "\n"
+	var replaceCommand string
+	manager := NewMarkerRuleManager(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		joined := strings.Join(args, " ")
+		if strings.Contains(joined, " -R ONCACHE ") {
+			replaceCommand = joined
+			output = "-N ONCACHE\n-A ONCACHE -j ACCEPT\n" + markerRuleLine(spec) + "\n" + markerHookRuleLine(spec) + "\n"
+		}
+		return []byte(output), nil
+	})
+	if _, changed, err := manager.Ensure(context.Background(), spec); err != nil || !changed || replaceCommand != "-t mangle -R ONCACHE 2 -m comment --comment oncache:install-a -m conntrack --ctstate ESTABLISHED -m tos --tos 0x04/0x04 -j TOS --set-tos 0x08/0x08" {
+		t.Fatalf("marker was not replaced at its recorded line: changed=%v err=%v command=%q", changed, err, replaceCommand)
+	}
+}
+
+func TestMarkerRuleManagerRejectsNonRepairableExistingRule(t *testing.T) {
+	spec := MarkerRuleSpec{Chain: "ONCACHE", Comment: "oncache:install-a"}
+	output := "-N ONCACHE\n-A ONCACHE -m comment --comment \"oncache:install-a\" -j ACCEPT\n"
+	replaced := false
+	manager := NewMarkerRuleManager(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+		if strings.Contains(strings.Join(args, " "), " -R ") {
+			replaced = true
+		}
+		return []byte(output), nil
+	})
+	if _, _, err := manager.Ensure(context.Background(), spec); err == nil || replaced {
+		t.Fatalf("non-repairable marker rule was modified: err=%v replaced=%v", err, replaced)
+	}
+}
+
 func TestMarkerRuleManagerRejectsForeignOrDuplicateIdentity(t *testing.T) {
 	spec := MarkerRuleSpec{Chain: "ONCACHE", Comment: "oncache:install-a"}
 	for name, output := range map[string]string{
@@ -105,23 +138,25 @@ func TestMarkerRuleManagerRemoveRechecksFingerprint(t *testing.T) {
 
 func TestMarkerRuleManagerRemovesOwnedMarkerAndHook(t *testing.T) {
 	spec := MarkerRuleSpec{Chain: "ONCACHE", Comment: "oncache:install-a"}
-	output := "-N ONCACHE\n" + markerHookRuleLine(spec) + "\n" + markerRuleLine(spec) + "\n"
+	output := "-N ONCACHE\n-A ONCACHE -j ACCEPT\n" + markerHookRuleLine(spec) + "\n" + markerRuleLine(spec) + "\n"
 	deleted := make([]string, 0, 2)
+	var markerDeleteCommand string
 	manager := NewMarkerRuleManager(func(_ context.Context, _ string, args ...string) ([]byte, error) {
 		joined := strings.Join(args, " ")
 		switch {
 		case strings.Contains(joined, " -D ONCACHE "):
 			deleted = append(deleted, "marker")
-			output = "-N ONCACHE\n" + markerHookRuleLine(spec) + "\n"
+			markerDeleteCommand = joined
+			output = "-N ONCACHE\n-A ONCACHE -j ACCEPT\n" + markerHookRuleLine(spec) + "\n"
 		case strings.Contains(joined, " -D POSTROUTING "):
 			deleted = append(deleted, "hook")
-			output = "-N ONCACHE\n"
+			output = "-N ONCACHE\n-A ONCACHE -j ACCEPT\n"
 		}
 		return []byte(output), nil
 	})
 	err := manager.Remove(context.Background(), reconcile.OwnedRule{Identity: "ONCACHE/oncache:install-a", Fingerprint: ruleFingerprint(markerRuleLine(spec))})
-	if err != nil || strings.Join(deleted, ",") != "marker,hook" {
-		t.Fatalf("owned marker and hook were not removed: deleted=%v err=%v", deleted, err)
+	if err != nil || strings.Join(deleted, ",") != "marker,hook" || markerDeleteCommand != "-t mangle -D ONCACHE 2" {
+		t.Fatalf("owned marker and hook were not removed safely: deleted=%v markerCommand=%q err=%v", deleted, markerDeleteCommand, err)
 	}
 }
 

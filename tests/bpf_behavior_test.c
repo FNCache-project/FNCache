@@ -6,9 +6,11 @@
 #include <linux/if_ether.h>
 #include <linux/pkt_cls.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 
@@ -24,8 +26,10 @@
 #define IP_A ((uint32_t)htonl(0x0a000001U))
 #define IP_B ((uint32_t)htonl(0x0a000002U))
 #define IP_NODE ((uint32_t)htonl(0xc0a80102U))
+#define IP_OTHER_NODE ((uint32_t)htonl(0xc0a80101U))
 #define VXLAN_TEST_PORT 8472U
 #define VXLAN_TEST_VNI 1U
+#define VXLAN_UDP_CSUM_OFF (ETH_HLEN + sizeof(struct iphdr) + offsetof(struct udphdr, check))
 
 struct env {
     struct bpf_object *obj;
@@ -40,13 +44,33 @@ struct race_arg {
     int error;
 };
 
+struct ingress_mac_pair {
+    uint8_t dst[ETH_ALEN];
+    uint8_t src[ETH_ALEN];
+};
+
+struct ingress_race_arg {
+    struct bpf_program *prog;
+    uint8_t packet[PACKET_MAX];
+    size_t len;
+    uint32_t ifindex;
+    const struct ingress_mac_pair *pairs;
+    size_t pair_count;
+    atomic_int *start;
+    int mode;
+    int redirects;
+    int error;
+};
+
+enum ingress_race_mode {
+    INGRESS_RACE_WRITER,
+    INGRESS_RACE_RESTORE_READER,
+    INGRESS_RACE_MASQ_READER,
+};
+
 static int check(int condition, const char *message) {
     if (!condition) fprintf(stderr, "FAIL: %s\n", message);
     return condition ? 0 : 1;
-}
-
-static uint32_t ip4(unsigned a, unsigned b, unsigned c, unsigned d) {
-    return htonl((a << 24) | (b << 16) | (c << 8) | d);
 }
 
 static void put16(uint8_t *p, uint16_t value) { memcpy(p, &value, sizeof(value)); }
@@ -77,7 +101,8 @@ static size_t plain_packet(uint8_t *p, uint8_t tos, uint8_t proto,
 }
 
 static size_t vxlan_packet(uint8_t *p, uint8_t tos, uint32_t src, uint32_t dst,
-                           uint32_t outer_dst, uint16_t udp_port, uint32_t vni) {
+                           uint32_t outer_src, uint32_t outer_dst,
+                           uint16_t udp_port, uint32_t vni) {
     size_t n = plain_packet(p + 50, tos, IPPROTO_UDP, src, dst);
     memset(p, 0, 50);
     memset(p, 0x33, 6);
@@ -87,7 +112,7 @@ static size_t vxlan_packet(uint8_t *p, uint8_t tos, uint32_t src, uint32_t dst,
     p[14] = 0x45;
     put16(p + 16, htons((uint16_t)(20 + 8 + 8 + 14 + 20 + 20)));
     p[23] = IPPROTO_UDP;
-    put32(p + 26, ip4(192, 168, 1, 1));
+    put32(p + 26, outer_src);
     put32(p + 30, outer_dst);
     put16(p + 34, htons(udp_port));
     put16(p + 36, htons(udp_port));
@@ -295,7 +320,7 @@ static int stats_performance_tests(const char *path) {
 static int malformed_tests(const char *path) {
     struct env e;
     uint8_t packet[PACKET_MAX], output[PACKET_MAX];
-    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                               VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     if (load_env(path, &e) || control(&e, 1, ONCACHE_CONTROL_FLAG_DEBUG_COUNTERS, 0, UINT64_MAX)) return 1;
     const char *vxlan_programs[] = {"tc_init_e", "tc_restore"};
@@ -344,7 +369,7 @@ static int seed_hit(struct env *e, uint32_t current, uint16_t udp_port, uint32_t
     uint8_t outer[PACKET_MAX];
     memset(ingress.dst_mac, 0x55, sizeof(ingress.dst_mac));
     memset(ingress.src_mac, 0x66, sizeof(ingress.src_mac));
-    vxlan_packet(outer, 0, IP_A, IP_B, IP_NODE, udp_port, vni);
+    vxlan_packet(outer, 0, IP_A, IP_B, IP_NODE, IP_NODE, udp_port, vni);
     memcpy(egress.outer_header, outer, sizeof(egress.outer_header));
     memset(device.mac, 0x33, sizeof(device.mac));
     uint32_t node = IP_NODE, source = IP_A, target = IP_B;
@@ -362,10 +387,34 @@ static int seed_hit(struct env *e, uint32_t current, uint16_t udp_port, uint32_t
            bpf_map_update_elem(e->devmap, &current, &device, BPF_ANY);
 }
 
+static int set_cached_outer_udp_checksum(struct env *e, uint16_t checksum) {
+    struct oncache_egress_v1 egress = {};
+    uint32_t node = IP_NODE;
+    if (bpf_map_lookup_elem(e->egress, &node, &egress)) return 1;
+    put16(egress.outer_header + VXLAN_UDP_CSUM_OFF, htons(checksum));
+    return bpf_map_update_elem(e->egress, &node, &egress, BPF_ANY);
+}
+
+static int nonzero_checksum_fallback_tests(const char *path) {
+    struct env e;
+    uint8_t packet[PACKET_MAX], output[PACKET_MAX];
+    size_t len = plain_packet(packet, 0, IPPROTO_UDP, IP_A, IP_B);
+    if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX) ||
+        seed_hit(&e, IF_IN, VXLAN_TEST_PORT, VXLAN_TEST_VNI) ||
+        set_cached_outer_udp_checksum(&e, 1)) return 1;
+    int ret = run(program(&e, "tc_masq"), packet, len, IF_IN, output);
+    int failed = check(ret == TC_ACT_OK,
+                       "non-zero outer UDP checksum falls back") ||
+                 check(!memcmp(packet, output, len),
+                       "non-zero checksum fallback preserves packet");
+    close_env(&e);
+    return failed;
+}
+
 static int learn_hit_tests(const char *path) {
     struct env e;
     uint8_t packet[PACKET_MAX], output[PACKET_MAX];
-    size_t len = vxlan_packet(packet, 0x0c, IP_A, IP_B, IP_NODE,
+    size_t len = vxlan_packet(packet, 0x0c, IP_A, IP_B, IP_NODE, IP_NODE,
                               VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX)) return 1;
     uint32_t known_remote = IP_B, known_node = IP_NODE;
@@ -383,14 +432,28 @@ static int learn_hit_tests(const char *path) {
                 policy_rc, egressip_rc, action.egress_ready);
         return 1;
     }
-    len = plain_packet(packet, 0x0c, IPPROTO_UDP, IP_B, IP_A);
+    len = plain_packet(packet, 0, IPPROTO_UDP, IP_B, IP_A);
     struct oncache_ingress_v1 ingress = {.ifindex = IF_OUT};
     memset(ingress.dst_mac, 0x55, sizeof(ingress.dst_mac));
     memset(ingress.src_mac, 0x66, sizeof(ingress.src_mac));
     uint32_t local = IP_A;
+    static const uint8_t forged_dst[ETH_ALEN] =
+        {0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa};
+    static const uint8_t forged_src[ETH_ALEN] =
+        {0xbb, 0xbb, 0xbb, 0xbb, 0xbb, 0xbb};
+    memcpy(packet, forged_dst, ETH_ALEN);
+    memcpy(packet + ETH_ALEN, forged_src, ETH_ALEN);
     if (bpf_map_update_elem(e.ingress, &local, &ingress, BPF_ANY) ||
         run(program(&e, "tc_init_in"), packet, len, IF_IN, output) != TC_ACT_OK) {
         fprintf(stderr, "FAIL: ingress learning\n");
+        return 1;
+    }
+    struct oncache_ingress_v1 learned = {};
+    if (bpf_map_lookup_elem(e.ingress, &local, &learned) ||
+        learned.ifindex != IF_OUT ||
+        memcmp(learned.dst_mac, ingress.dst_mac, ETH_ALEN) ||
+        memcmp(learned.src_mac, ingress.src_mac, ETH_ALEN)) {
+        fprintf(stderr, "FAIL: unmarked known-source frame changed ingress MAC cache\n");
         return 1;
     }
     len = plain_packet(packet, 0xa0, IPPROTO_UDP, IP_A, IP_B);
@@ -408,7 +471,7 @@ static int learn_hit_tests(const char *path) {
         fprintf(stderr, "FAIL: masq hit\n");
         return 1;
     }
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     int restore_ret = run(program(&e, "tc_restore"), packet, len, IF_IN, output);
     if (restore_ret != TC_ACT_REDIRECT) {
@@ -425,25 +488,34 @@ static int leading_zero_mac_tests(const char *path) {
     if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX) ||
         seed_hit(&e, IF_IN, VXLAN_TEST_PORT, VXLAN_TEST_VNI)) return 1;
 
+    uint32_t keys[] = {IP_A, IP_B};
+    for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+        struct oncache_ingress_v1 ingress = {};
+        if (bpf_map_lookup_elem(e.ingress, &keys[i], &ingress)) return 1;
+        ingress.dst_mac[0] = 0;
+        ingress.src_mac[0] = 0;
+        if (bpf_map_update_elem(e.ingress, &keys[i], &ingress, BPF_ANY)) return 1;
+    }
+
     size_t len = plain_packet(packet, 0x0c, IPPROTO_UDP, IP_B, IP_A);
     packet[6] = 0;
     if (run(program(&e, "tc_init_in"), packet, len, IF_IN, output) != TC_ACT_OK) {
-        fprintf(stderr, "FAIL: leading-zero ingress learning for tc_masq\n");
+        fprintf(stderr, "FAIL: leading-zero ingress validation for tc_masq\n");
         return 1;
     }
     len = plain_packet(packet, 0x0c, IPPROTO_UDP, IP_A, IP_B);
     packet[6] = 0;
     if (run(program(&e, "tc_init_in"), packet, len, IF_IN, output) != TC_ACT_OK) {
-        fprintf(stderr, "FAIL: leading-zero ingress learning for tc_restore\n");
+        fprintf(stderr, "FAIL: leading-zero ingress validation for tc_restore\n");
         return 1;
     }
 
-    uint32_t keys[] = {IP_A, IP_B};
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
         struct oncache_ingress_v1 ingress = {};
         if (bpf_map_lookup_elem(e.ingress, &keys[i], &ingress) ||
-            ingress.src_mac[0] != 0 || ingress.src_mac[1] == 0) {
-            fprintf(stderr, "FAIL: leading-zero MAC was not learned\n");
+            ingress.dst_mac[0] != 0 || ingress.dst_mac[1] != 0x55 ||
+            ingress.src_mac[0] != 0 || ingress.src_mac[1] != 0x66) {
+            fprintf(stderr, "FAIL: leading-zero endpoint MAC changed during ingress\n");
             return 1;
         }
     }
@@ -453,7 +525,7 @@ static int leading_zero_mac_tests(const char *path) {
         fprintf(stderr, "FAIL: masq rejected leading-zero MAC\n");
         return 1;
     }
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_REDIRECT) {
         fprintf(stderr, "FAIL: restore rejected leading-zero MAC\n");
@@ -473,7 +545,7 @@ static int leading_zero_mac_tests(const char *path) {
         fprintf(stderr, "FAIL: all-zero MAC did not preserve masq fallback\n");
         return 1;
     }
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     memcpy(output, packet, sizeof(output));
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
@@ -495,7 +567,7 @@ static int vxlan_validation_tests(const char *path) {
     if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX)) return 1;
     if (bpf_map_update_elem(e.egressip, &known_remote, &known_node, BPF_ANY)) return 1;
 
-    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    size_t len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                               4789, VXLAN_TEST_VNI);
     if (run(program(&e, "tc_init_e"), packet, len, IF_IN, output) != TC_ACT_OK) {
         fprintf(stderr, "FAIL: wrong VXLAN port changed return action\n");
@@ -507,7 +579,7 @@ static int vxlan_validation_tests(const char *path) {
         return 1;
     }
 
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE,
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
                        VXLAN_TEST_PORT, 2);
     if (run(program(&e, "tc_init_e"), packet, len, IF_IN, output) != TC_ACT_OK ||
         bpf_map_lookup_elem(e.egress, &cache_key, &cached) == 0) {
@@ -516,7 +588,24 @@ static int vxlan_validation_tests(const char *path) {
     }
 
     if (seed_hit(&e, IF_IN, VXLAN_TEST_PORT, VXLAN_TEST_VNI)) return 1;
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, 4789, VXLAN_TEST_VNI);
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
+                       VXLAN_TEST_PORT, VXLAN_TEST_VNI);
+    if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_REDIRECT) {
+        fprintf(stderr, "FAIL: matching VXLAN outer source was not restored\n");
+        return 1;
+    }
+
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_OTHER_NODE, IP_NODE,
+                       VXLAN_TEST_PORT, VXLAN_TEST_VNI);
+    memcpy(output, packet, sizeof(output));
+    if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
+        memcmp(packet, output, len) != 0) {
+        fprintf(stderr, "FAIL: mismatched VXLAN outer source was restored\n");
+        return 1;
+    }
+
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
+                       4789, VXLAN_TEST_VNI);
     memcpy(output, packet, sizeof(output));
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
         memcmp(packet, output, len) != 0) {
@@ -524,7 +613,8 @@ static int vxlan_validation_tests(const char *path) {
         return 1;
     }
 
-    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, VXLAN_TEST_PORT, 2);
+    len = vxlan_packet(packet, 0, IP_A, IP_B, IP_NODE, IP_NODE,
+                       VXLAN_TEST_PORT, 2);
     memcpy(output, packet, sizeof(output));
     if (run(program(&e, "tc_restore"), packet, len, IF_IN, output) != TC_ACT_OK ||
         memcmp(packet, output, len) != 0) {
@@ -558,7 +648,7 @@ static int ready_race(const char *path) {
     uint32_t known_remote = IP_B, known_node = IP_NODE;
     if (bpf_map_update_elem(e.egressip, &known_remote, &known_node, BPF_ANY)) return 1;
     uint8_t egress[PACKET_MAX], ingress[PACKET_MAX];
-    size_t elen = vxlan_packet(egress, 0x0c, IP_A, IP_B, IP_NODE,
+    size_t elen = vxlan_packet(egress, 0x0c, IP_A, IP_B, IP_NODE, IP_NODE,
                                VXLAN_TEST_PORT, VXLAN_TEST_VNI);
     size_t ilen = plain_packet(ingress, 0x0c, IPPROTO_UDP, IP_B, IP_A);
     put16(ingress + 34, htons(4321));
@@ -588,6 +678,141 @@ static int ready_race(const char *path) {
     failed |= bpf_map_lookup_elem(e.policy, &flow, &action);
     failed |= check(action.ingress_ready == 1 && action.egress_ready == 1,
                     "ready bits preserved under concurrency");
+    close_env(&e);
+    return failed;
+}
+
+static int ingress_mac_pair_matches(
+        const uint8_t *packet, const struct ingress_mac_pair *pairs,
+        size_t pair_count) {
+    for (size_t i = 0; i < pair_count; i++) {
+        if (!memcmp(packet, pairs[i].dst, ETH_ALEN) &&
+            !memcmp(packet + ETH_ALEN, pairs[i].src, ETH_ALEN)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void *ingress_race_run(void *arg) {
+    enum { ROUNDS = 256 };
+    struct ingress_race_arg *a = arg;
+
+    while (!atomic_load_explicit(a->start, memory_order_acquire)) sched_yield();
+    for (int round = 0; round < ROUNDS; round++) {
+        uint8_t output[PACKET_MAX];
+        int ret;
+        ret = run(a->prog, a->packet, a->len, a->ifindex, output);
+        if (ret < 0) {
+            a->error = 1;
+            continue;
+        }
+        if (a->mode == INGRESS_RACE_WRITER) {
+            if (ret != TC_ACT_OK) a->error = 1;
+        } else if (a->mode == INGRESS_RACE_RESTORE_READER) {
+            if (ret == TC_ACT_REDIRECT) {
+                a->redirects++;
+                if (!ingress_mac_pair_matches(output, a->pairs, a->pair_count)) {
+                    a->error = 1;
+                }
+            } else if (ret != TC_ACT_OK) {
+                a->error = 1;
+            }
+        } else if (ret != TC_ACT_OK && ret != TC_ACT_REDIRECT) {
+            a->error = 1;
+        }
+    }
+    return NULL;
+}
+
+static int ingress_cache_race(const char *path) {
+    enum { WRITERS = 4, READERS = 4, THREADS = WRITERS + READERS };
+    static const struct ingress_mac_pair pairs[] = {
+        {{0x55, 0x55, 0x55, 0x55, 0x55, 0x55},
+         {0x66, 0x66, 0x66, 0x66, 0x66, 0x66}},
+        {{0x10, 0x10, 0x10, 0x10, 0x10, 0x10},
+         {0x20, 0x20, 0x20, 0x20, 0x20, 0x20}},
+        {{0x11, 0x11, 0x11, 0x11, 0x11, 0x11},
+         {0x21, 0x21, 0x21, 0x21, 0x21, 0x21}},
+        {{0x12, 0x12, 0x12, 0x12, 0x12, 0x12},
+         {0x22, 0x22, 0x22, 0x22, 0x22, 0x22}},
+        {{0x13, 0x13, 0x13, 0x13, 0x13, 0x13},
+         {0x23, 0x23, 0x23, 0x23, 0x23, 0x23}},
+    };
+    struct env e;
+    atomic_int start = ATOMIC_VAR_INIT(0);
+    pthread_t threads[THREADS];
+    struct ingress_race_arg args[THREADS] = {};
+    int failed = 0;
+
+    if (load_env(path, &e) || control(&e, 1, 0, 0, UINT64_MAX) ||
+        seed_hit(&e, IF_IN, VXLAN_TEST_PORT, VXLAN_TEST_VNI)) {
+        return 1;
+    }
+
+    for (int i = 0; i < WRITERS; i++) {
+        args[i].prog = program(&e, "tc_init_in");
+        args[i].len = plain_packet(args[i].packet, 0x0c, IPPROTO_UDP,
+                                    IP_B, IP_A);
+        put16(args[i].packet + 34, htons(4321));
+        put16(args[i].packet + 36, htons(1234));
+        memcpy(args[i].packet, pairs[i + 1].dst, ETH_ALEN);
+        memcpy(args[i].packet + ETH_ALEN, pairs[i + 1].src, ETH_ALEN);
+        args[i].ifindex = IF_IN;
+        args[i].pairs = pairs;
+        args[i].pair_count = sizeof(pairs) / sizeof(pairs[0]);
+        args[i].start = &start;
+        args[i].mode = INGRESS_RACE_WRITER;
+    }
+    for (int i = 0; i < READERS; i++) {
+        struct ingress_race_arg *arg = &args[WRITERS + i];
+        arg->prog = program(&e, i & 1 ? "tc_masq" : "tc_restore");
+        if (i & 1) {
+            arg->len = plain_packet(arg->packet, 0x0c, IPPROTO_UDP,
+                                    IP_A, IP_B);
+        } else {
+            arg->len = vxlan_packet(arg->packet, 0, IP_B, IP_A, IP_NODE, IP_NODE,
+                                     VXLAN_TEST_PORT, VXLAN_TEST_VNI);
+            put16(arg->packet + 84, htons(4321));
+            put16(arg->packet + 86, htons(1234));
+        }
+        arg->ifindex = IF_IN;
+        arg->pairs = pairs;
+        arg->pair_count = 1;
+        arg->start = &start;
+        arg->mode = i & 1 ? INGRESS_RACE_MASQ_READER :
+                             INGRESS_RACE_RESTORE_READER;
+    }
+
+    for (int i = 0; i < THREADS; i++) {
+        if (pthread_create(&threads[i], NULL, ingress_race_run, &args[i])) {
+            atomic_store_explicit(&start, 1, memory_order_release);
+            for (int j = 0; j < i; j++) pthread_join(threads[j], NULL);
+            close_env(&e);
+            return 1;
+        }
+    }
+    atomic_store_explicit(&start, 1, memory_order_release);
+    for (int i = 0; i < THREADS; i++) pthread_join(threads[i], NULL);
+
+    for (int i = 0; i < THREADS; i++) failed |= args[i].error;
+    int restore_redirects = 0;
+    for (int i = WRITERS; i < THREADS; i++) {
+        if (args[i].mode == INGRESS_RACE_RESTORE_READER) {
+            restore_redirects += args[i].redirects;
+        }
+    }
+    failed |= check(restore_redirects > 0,
+                    "restore reader reached the redirect path");
+    struct oncache_ingress_v1 final = {};
+    uint8_t final_mac[2 * ETH_ALEN];
+    uint32_t local = IP_A;
+    failed |= bpf_map_lookup_elem(e.ingress, &local, &final);
+    memcpy(final_mac, final.dst_mac, ETH_ALEN);
+    memcpy(final_mac + ETH_ALEN, final.src_mac, ETH_ALEN);
+    failed |= check(final.ifindex == IF_OUT &&
+                    ingress_mac_pair_matches(final_mac, pairs, 1),
+                    "untrusted ingress frames cannot replace endpoint MACs");
     close_env(&e);
     return failed;
 }
@@ -633,6 +858,8 @@ int main(int argc, char **argv) {
     if (malformed_tests(argv[1])) return 1;
     puts("learn-hit");
     if (learn_hit_tests(argv[1])) return 1;
+    puts("non-zero-vxlan-checksum");
+    if (nonzero_checksum_fallback_tests(argv[1])) return 1;
     puts("leading-zero-mac");
     if (leading_zero_mac_tests(argv[1])) return 1;
     puts("vxlan-validation");
@@ -641,6 +868,8 @@ int main(int argc, char **argv) {
     if (fallback_icmp_tests(argv[1])) return 1;
     puts("ready-race");
     if (ready_race(argv[1])) return 1;
+    puts("ingress-cache-race");
+    if (ingress_cache_race(argv[1])) return 1;
     puts("helper-faults");
     if (fault_tests(argv[2], "adjust") || fault_tests(argv[3], "store") ||
         fault_tests(argv[4], "redirect")) return 1;

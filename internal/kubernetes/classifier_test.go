@@ -79,8 +79,14 @@ func TestNodeClassifier(t *testing.T) {
 		t.Fatalf("metadata-only Node update generated keys: %#v", keys)
 	}
 	changed := node.DeepCopy()
-	changed.Spec.PodCIDR = "10.42.2.0/24"
+	changed.Status.Addresses[0].Address = "192.0.2.11"
 	keys := classifier.Node(node, changed)
+	if len(keys) != 1 || keys[0].Kind != reconcile.ReconcileGlobal || keys[0].Reason != ReasonNodeAddresses {
+		t.Fatalf("address keys = %#v", keys)
+	}
+	changed = node.DeepCopy()
+	changed.Spec.PodCIDR = "10.42.2.0/24"
+	keys = classifier.Node(node, changed)
 	if len(keys) != 1 || keys[0].Kind != reconcile.ReconcileGlobal || keys[0].Reason != ReasonNodePodCIDR {
 		t.Fatalf("PodCIDR keys = %#v", keys)
 	}

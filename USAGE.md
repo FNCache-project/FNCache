@@ -2,7 +2,7 @@
 
 ## Requirements
 
-FNCache v0.4.5 targets Kubernetes or K3s clusters using Flannel VXLAN, containerd, IPv4, and amd64 nodes. The node kernel and cluster security policy must provide the BPF, BTF, TC, and host-network capabilities required by the agent. Unsupported nodes remain on the normal Flannel path.
+FNCache v0.4.6 targets Kubernetes or K3s clusters using Flannel VXLAN, containerd, IPv4, and amd64 nodes. The node kernel and cluster security policy must provide the BPF, BTF, TC, and host-network capabilities required by the agent. Unsupported nodes remain on the normal Flannel path.
 
 ## Pin a chart version
 
@@ -11,7 +11,7 @@ For a reproducible deployment or rollback, pin the Chart version explicitly:
 ```bash
 helm upgrade --install fncache \
   oci://ghcr.io/fncache-project/charts/oncache \
-  --version 0.4.5 \
+  --version 0.4.6 \
   --namespace fncache-system \
   --create-namespace \
   --wait

@@ -1,18 +1,49 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"reflect"
 	"testing"
+	"time"
 
 	"k8s.io/client-go/kubernetes/fake"
 
+	"github.com/cat-cc-Lcos/FNCache/internal/endpoint"
+	"github.com/cat-cc-Lcos/FNCache/internal/kubernetes"
 	"github.com/cat-cc-Lcos/FNCache/internal/observability"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
+
+func TestStatusPublishesAndClearsRemotePodReport(t *testing.T) {
+	store := kubernetes.NewSnapshotStore()
+	if err := store.UpsertNode(kubernetes.NodeSnapshot{Identity: endpoint.NodeIdentity{Name: "node-a", UID: "node-a"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertPod(endpoint.PodSnapshot{
+		Identity: endpoint.PodIdentity{Namespace: "default", Name: "remote", UID: "pod-remote"},
+		NodeName: "node-late", PodIPv4: netip.MustParseAddr("10.42.1.2"), Phase: "Running",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runtime := &DynamicRuntime{config: dynamicTestConfig(), snapshots: observability.NewSnapshotStore(), store: store}
+	first := runtime.Status(context.Background())
+	if first.RemotePods.Pending != 1 || first.RemotePods.Reasons[reconcile.RemoteReasonNodeMissing] != 1 {
+		t.Fatalf("initial remote report = %+v", first.RemotePods)
+	}
+	if err := store.UpsertNode(kubernetes.NodeSnapshot{Identity: endpoint.NodeIdentity{Name: "node-late", UID: "node-late"}, InternalIPv4: netip.MustParseAddr("192.0.2.12")}); err != nil {
+		t.Fatal(err)
+	}
+	second := runtime.Status(context.Background())
+	if second.RemotePods.Pending != 0 || second.RemotePods.Ready != 1 || len(second.RemotePods.Reasons) != 0 {
+		t.Fatalf("recovered remote report = %+v", second.RemotePods)
+	}
+}
 
 func TestStatusPublishesCachedHealthAndDatapathState(t *testing.T) {
 	runtime := &DynamicRuntime{
@@ -68,6 +99,105 @@ func TestStatusClearsStaleDatapathMetadataAfterObservedDisabled(t *testing.T) {
 	if got.DatapathEnabled || got.Generation != 0 || got.Reason != "DATAPATH_DISABLED" {
 		t.Fatalf("status retained stale datapath metadata: %+v", got)
 	}
+}
+
+func TestStatusPreservesDatapathFailureReasonWhenDegraded(t *testing.T) {
+	runtime := &DynamicRuntime{
+		config:      dynamicTestConfig(),
+		snapshots:   observability.NewSnapshotStore(),
+		lifecycle:   reconcile.NewAgentStateMachine(),
+		healthEpoch: NewHealthEpoch(),
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReconciling); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReady); err != nil {
+		t.Fatal(err)
+	}
+	runtime.setDatapathUnavailable(reconcile.ReasonLocalNodeMissing)
+	if err := runtime.lifecycle.Transition(reconcile.AgentDegraded); err != nil {
+		t.Fatal(err)
+	}
+	got := runtime.Status(context.Background())
+	if got.Ready || got.DatapathEnabled || got.Reason != reconcile.ReasonLocalNodeMissing {
+		t.Fatalf("degraded status lost datapath failure reason: %+v", got)
+	}
+}
+
+func TestStatusLogsHealthFailureAndRecovery(t *testing.T) {
+	var output bytes.Buffer
+	logger, err := observability.New(observability.LoggingConfig{
+		Level: "debug", Component: "agent", Node: "node-a", Writer: &output, RateInterval: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := &DynamicRuntime{
+		config:      dynamicTestConfig(),
+		snapshots:   observability.NewSnapshotStore(),
+		lifecycle:   reconcile.NewAgentStateMachine(),
+		healthEpoch: NewHealthEpoch(),
+		logger:      logger,
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReconciling); err != nil {
+		t.Fatal(err)
+	}
+	if err := runtime.lifecycle.Transition(reconcile.AgentReady); err != nil {
+		t.Fatal(err)
+	}
+	runtime.setDatapathUnavailable("DATAPATH_STATE_UNAVAILABLE")
+	runtime.Status(context.Background())
+	runtime.setDatapathStatus(true, 42)
+	runtime.Status(context.Background())
+	runtime.setDatapathUnavailable("DATAPATH_STATE_UNAVAILABLE")
+	runtime.Status(context.Background())
+
+	lines := bytes.Split(bytes.TrimSpace(output.Bytes()), []byte{'\n'})
+	if len(lines) != 2 {
+		t.Fatalf("health transition log count = %d, output=%s", len(lines), output.String())
+	}
+	seen := map[string]map[string]any{}
+	for _, line := range lines {
+		var record map[string]any
+		if err := json.Unmarshal(line, &record); err != nil {
+			t.Fatal(err)
+		}
+		seen[record["msg"].(string)] = record
+	}
+	if seen["health recovered"]["reason"] != "DATAPATH_RECOVERED" || seen["health recovered"]["generation"] != float64(42) {
+		t.Fatalf("recovery event = %#v", seen["health recovered"])
+	}
+	if seen["health failure"]["reason"] != "DATAPATH_DISABLED" || seen["health failure"]["generation"] != float64(42) {
+		t.Fatalf("failure event = %#v", seen["health failure"])
+	}
+}
+
+func TestHealthFailureUsesLastKnownGeneration(t *testing.T) {
+	conditions := func(apiHealthy bool) map[observability.ConditionType]bool {
+		return map[observability.ConditionType]bool{
+			observability.DatapathReady:  false,
+			observability.KubeAPIHealthy: apiHealthy,
+			observability.HeartbeatFresh: false,
+		}
+	}
+	previous := observability.Snapshot{State: reconcile.AgentReady, Conditions: conditions(true)}
+	current := observability.Snapshot{State: reconcile.AgentReady, Conditions: conditions(false)}
+	events := healthTransitionEvents(previous, current, 42)
+	if len(events) != 1 {
+		t.Fatalf("health events = %#v", events)
+	}
+	if !containsAttr(events[0].Attrs, "generation", uint64(42)) {
+		t.Fatalf("health event omitted last known generation: %#v", events[0])
+	}
+}
+
+func containsAttr(attrs []any, key string, want any) bool {
+	for index := 0; index+1 < len(attrs); index += 2 {
+		if attrs[index] == key && attrs[index+1] == want {
+			return true
+		}
+	}
+	return false
 }
 
 func TestObservabilityRequestsDoNotRefreshRuntimeState(t *testing.T) {

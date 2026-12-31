@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/cat-cc-Lcos/FNCache/internal/endpoint"
@@ -27,6 +28,58 @@ func TestLinuxProbeReportsBasicCapabilities(t *testing.T) {
 		if !check.Supported {
 			t.Fatalf("basic check failed: %+v", check)
 		}
+	}
+}
+
+func TestLinuxProbeAcceptsSingleSlashUnixEndpoint(t *testing.T) {
+	probe, request, _, cleanup := probeFixture(t, true, true, true)
+	defer cleanup()
+	request.RuntimeURI = "unix:/run/containerd.sock"
+
+	snapshot, err := probe.Probe(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range snapshot.Checks {
+		if check.Name != "cri" {
+			continue
+		}
+		if !check.Supported {
+			t.Fatalf("single-slash Unix endpoint was rejected: %+v", check)
+		}
+		return
+	}
+	t.Fatal("CRI check was not reported")
+}
+
+func TestLinuxProbeReportsMissingDatapathHelpers(t *testing.T) {
+	for _, missing := range []string{"bpf_redirect", "bpf_skb_load_bytes"} {
+		t.Run(missing, func(t *testing.T) {
+			runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				output, err := fakeCommandRunner(ctx, name, args...)
+				if err != nil || name != "bpftool" || !hasArg(args, "feature") {
+					return output, err
+				}
+				return []byte(strings.Replace(string(output), " "+missing, "", 1)), nil
+			}
+			probe, request, _, cleanup := probeFixtureWithRunner(t, true, true, true, runner)
+			defer cleanup()
+
+			report, err := discovery.NewPreflight(probe).Check(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Supported {
+				t.Fatalf("preflight accepted missing helper %q: %+v", missing, report)
+			}
+			result, ok := report.HelperResults[missing]
+			if !ok {
+				t.Fatalf("missing helper %q was not reported: %+v", missing, report.HelperResults)
+			}
+			if result.Supported || result.ReasonCode != "BPF_HELPER_MISSING" || !strings.Contains(result.Detail, missing) {
+				t.Fatalf("unexpected result for missing helper %q: %+v", missing, result)
+			}
+		})
 	}
 }
 
@@ -95,6 +148,60 @@ func TestLinuxProbeAcceptsConfiguredCustomMarker(t *testing.T) {
 	if !found["tos"] || !found["external/conflicts"] {
 		t.Fatalf("custom marker checks were not both reported: %v", found)
 	}
+}
+
+func TestLinuxProbeAcceptsDriftedConfiguredMarkerForRepair(t *testing.T) {
+	runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "iptables-nft" {
+			return []byte(`-A FNCACHE -m comment --comment "fncache:marker" -m conntrack --ctstate ESTABLISHED -m tos --tos 0x04/0x04 -j TOS --set-tos 0x01/0x01`), nil
+		}
+		return fakeCommandRunner(ctx, name, args...)
+	}
+	probe, request, _, cleanup := probeFixtureWithRunner(t, true, true, true, runner)
+	defer cleanup()
+	request.MarkerChain = "FNCACHE"
+	request.MarkerComment = "fncache:marker"
+
+	snapshot, err := probe.Probe(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range snapshot.Checks {
+		if check.Name != "tos" && check.Name != "external/conflicts" {
+			continue
+		}
+		if !check.Supported {
+			t.Fatalf("drifted configured marker was not left for repair: %+v", check)
+		}
+	}
+}
+
+func TestLinuxProbeRejectsDuplicateConfiguredMarkers(t *testing.T) {
+	marker := `-A FNCACHE -m comment --comment "fncache:marker" -m conntrack --ctstate ESTABLISHED -m tos --tos 0x04/0x04 -j TOS --set-tos 0x08/0x08`
+	runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+		if name == "iptables-nft" {
+			return []byte(marker + "\n" + marker), nil
+		}
+		return fakeCommandRunner(ctx, name, args...)
+	}
+	probe, request, _, cleanup := probeFixtureWithRunner(t, true, true, true, runner)
+	defer cleanup()
+	request.MarkerChain = "FNCACHE"
+	request.MarkerComment = "fncache:marker"
+
+	snapshot, err := probe.Probe(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, check := range snapshot.Checks {
+		if check.Name == "tos" || check.Name == "external/conflicts" {
+			if check.Supported {
+				t.Fatalf("duplicate configured markers were accepted: %+v", check)
+			}
+			return
+		}
+	}
+	t.Fatal("marker conflict checks were not reported")
 }
 
 func TestLinuxProbeAcceptsOwnedObjectsOnRestart(t *testing.T) {
@@ -390,7 +497,7 @@ func probeFixtureWithRunner(t *testing.T, mount, btf, cri bool, runner discovery
 func fakeCommandRunner(_ context.Context, name string, args ...string) ([]byte, error) {
 	switch name {
 	case "bpftool":
-		return []byte("bpf_map_lookup_elem bpf_map_update_elem bpf_get_hash_recalc bpf_skb_adjust_room bpf_skb_store_bytes bpf_l3_csum_replace bpf_spin_lock bpf_spin_unlock direct_action"), nil
+		return []byte("bpf_map_lookup_elem bpf_map_update_elem bpf_get_hash_recalc bpf_redirect bpf_skb_adjust_room bpf_skb_load_bytes bpf_skb_store_bytes bpf_l3_csum_replace bpf_spin_lock bpf_spin_unlock direct_action"), nil
 	case "tc":
 		for _, arg := range args {
 			if arg == "filter" {
