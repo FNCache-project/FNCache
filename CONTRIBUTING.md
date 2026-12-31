@@ -15,6 +15,8 @@ Thank you for contributing to FNCache. The project is experimental and primarily
 
 One Issue should represent one goal, and one pull request should use one dedicated branch. If the scope must expand, update the Issue and confirm the revised plan first.
 
+See the [CI guide](CI.md) for the checks that run on pull requests, fork permissions, and the manual/nightly M2 integration workflow. Opening a PR does not require personal infrastructure or credentials.
+
 ## Branches and commits
 
 Use a short purpose-based branch prefix, for example:
