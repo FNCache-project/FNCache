@@ -93,6 +93,28 @@ jobs:
       - name: Run tests with race detection
         run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
 
+      - name: Add Go coverage summary
+        if: ${{ always() && hashFiles('coverage.out') != '' }}
+        run: |
+          set -euo pipefail
+          coverage_total="$(go tool cover -func=coverage.out | tail -n 1)"
+          {
+            echo '### Go coverage'
+            echo
+            echo '```text'
+            echo "${coverage_total}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload Go coverage profile
+        if: ${{ always() && hashFiles('coverage.out') != '' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: go-coverage
+          path: coverage.out
+          if-no-files-found: ignore
+          retention-days: 7
+
   go-build:
     name: Build Go packages
     runs-on: ubuntu-24.04
@@ -298,10 +320,12 @@ jobs:
           set -euo pipefail
 
           failures=()
+          result_rows=()
 
           check_result() {
             local job_name="$1"
             local result="$2"
+            result_rows+=("| ${job_name} | ${result} |")
 
             if [[ "${result}" == "success" ]]; then
               printf 'PASS: %s\n' "${job_name}"
@@ -329,7 +353,16 @@ jobs:
           check_result 'Helm chart validation' "${HELM_CHECK_RESULT}"
           check_result 'Docker image build' "${DOCKER_BUILD_RESULT}"
 
+          {
+            echo '### CI Gate results'
+            echo
+            echo '| Required check | Result |'
+            echo '| --- | --- |'
+            printf '%s\n' "${result_rows[@]}"
+          } >> "$GITHUB_STEP_SUMMARY"
+
           if ((${#failures[@]} > 0)); then
             printf '\nCI Gate failed: %s\n' "${failures[*]}" >&2
+            printf '\nGate failed: %s\n' "${failures[*]}" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
