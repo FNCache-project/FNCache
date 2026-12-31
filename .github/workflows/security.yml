@@ -46,8 +46,9 @@ jobs:
           "$(go env GOPATH)/bin/govulncheck" ./...
 
   dependency-review:
-    name: Dependency review (informational)
-    if: github.event_name == 'pull_request'
+    name: Dependency review (informational, same-repo PRs)
+    # GitHub's dependency-review API rejects comparisons against fork heads.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     continue-on-error: true
