@@ -221,6 +221,51 @@ jobs:
       - name: Lint workflow files
         run: '"$(go env GOPATH)/bin/actionlint" -color'
 
+  helm-check:
+    name: Validate Helm chart
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Lint Helm chart
+        run: helm lint charts/oncache
+
+      - name: Run Helm template assertions
+        run: make -C tests helm-test
+
+  docker-build:
+    name: Build runtime Docker image without pushing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build runtime image without pushing
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: false
+          tags: ghcr.io/fncache-project/fncache-agent:pr-${{ github.sha }}
+
   ci-gate:
     name: CI Gate
     if: ${{ always() }}
@@ -232,6 +277,8 @@ jobs:
       - bpf-build
       - bpf-behavior
       - workflow-lint
+      - helm-check
+      - docker-build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
 
@@ -245,6 +292,8 @@ jobs:
           BPF_BUILD_RESULT: ${{ needs.bpf-build.result }}
           BPF_BEHAVIOR_RESULT: ${{ needs.bpf-behavior.result }}
           WORKFLOW_LINT_RESULT: ${{ needs.workflow-lint.result }}
+          HELM_CHECK_RESULT: ${{ needs.helm-check.result }}
+          DOCKER_BUILD_RESULT: ${{ needs.docker-build.result }}
         run: |
           set -euo pipefail
 
@@ -277,6 +326,8 @@ jobs:
           check_result 'BPF build and ABI test' "${BPF_BUILD_RESULT}"
           check_result 'BPF behavior tests' "${BPF_BEHAVIOR_RESULT}"
           check_result 'Workflow lint' "${WORKFLOW_LINT_RESULT}"
+          check_result 'Helm chart validation' "${HELM_CHECK_RESULT}"
+          check_result 'Docker image build' "${DOCKER_BUILD_RESULT}"
 
           if ((${#failures[@]} > 0)); then
             printf '\nCI Gate failed: %s\n' "${failures[*]}" >&2
