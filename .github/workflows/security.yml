@@ -21,7 +21,6 @@ jobs:
     name: govulncheck (informational)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
-    continue-on-error: true
     permissions:
       contents: read
 
@@ -38,12 +37,36 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Scan Go code for known vulnerabilities
+      - name: Install govulncheck
         run: |
           set -euo pipefail
           go mod download
           go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
-          "$(go env GOPATH)/bin/govulncheck" ./...
+
+      - name: Scan Go code for known vulnerabilities
+        id: govulncheck
+        run: |
+          set -euo pipefail
+          scanner="$(go env GOPATH)/bin/govulncheck"
+          output_file="${RUNNER_TEMP}/govulncheck.txt"
+          if "${scanner}" ./... > "${output_file}" 2>&1; then
+            cat "${output_file}"
+            {
+              echo "### govulncheck (informational)"
+              echo "No known vulnerabilities were reported."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          else
+            scan_status=$?
+            cat "${output_file}"
+            if [[ "${scan_status}" -ne 3 ]]; then
+              exit "${scan_status}"
+            fi
+            echo "::warning::govulncheck found known vulnerabilities; see the scan output below."
+            {
+              echo "### govulncheck (informational)"
+              echo "Known vulnerabilities were reported. This scan is informational and is not part of CI Gate. See the step output for affected packages and call traces."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
 
   dependency-review:
     name: Dependency review (informational, same-repo PRs)
