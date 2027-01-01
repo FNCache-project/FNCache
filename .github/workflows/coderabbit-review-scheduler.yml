@@ -21,7 +21,9 @@ concurrency:
 jobs:
   reconcile-and-dispatch:
     if: >-
-      (github.event_name != 'issue_comment' || github.event.issue.pull_request != null) &&
+      (github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request != null &&
+      (github.event.comment.body == '/coderabbit-review' || github.event.comment.body == '@coderabbitai review'))) &&
       (github.event_name != 'pull_request_target' || github.event.action != 'labeled' || github.event.label.name == 'review-ready')
     runs-on: ubuntu-24.04
     timeout-minutes: 10

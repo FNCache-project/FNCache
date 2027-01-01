@@ -20,7 +20,7 @@ Only comments from repository owners, members, and collaborators can use this sc
 
 ## Persistence and safety
 
-The queue, completed PRs, request reservations, retry timestamps, and recent rate-limit records live in `.github/coderabbit-review-queue.json` on the `coderabbit-review-state` branch. The workflow uses one repository-wide concurrency group. It checks out only the default branch, reads PR metadata through the GitHub API, and never checks out or executes a PR head. The scheduler does not use a secret other than the short-lived `GITHUB_TOKEN`.
+The queue, completed PRs, request reservations, retry timestamps, comment cursors, and recent rate-limit records live in `.github/coderabbit-review-queue.json` on the `coderabbit-review-state` branch. The workflow uses one repository-wide concurrency group. It checks out only the default branch, reads PR metadata through the GitHub API, and never checks out or executes a PR head. The scheduler does not use a secret other than the short-lived `GITHUB_TOKEN`.
 
 The 5-minute scheduled run is a wake-up mechanism. It never sleeps on a runner. `next_retry_at` is stored in the state file; dispatch waits for that time and for the next quota slot. GitHub may delay scheduled workflows, so actual dispatch can happen a few minutes after the recorded time.
 
@@ -43,7 +43,7 @@ The GitHub Actions repository variables below are optional. Omitted variables us
 
 ## Observability and troubleshooting
 
-Every scheduler run writes a queue table to the GitHub Actions job summary. It shows queue size, next dispatch time, draft/queued/submitted state, current SHA, total and recent confirmed reviews, and the most recent official rate-limit time. The state branch contains the full JSON history (up to 500 request attempts, 100 rate-limit events, and 5,000 deduplicated activity IDs).
+Every scheduler run writes a queue table to the GitHub Actions job summary. It shows queue size, next dispatch time, draft/queued/submitted state, current SHA, total and recent confirmed reviews, and the most recent official rate-limit time. The state branch contains the full JSON history (up to 500 request attempts, 100 rate-limit events, and 5,000 comment-version entries). Idle reconciliation does not create a state commit.
 
 If no review appears, inspect the latest scheduler run summary and the state file. A `rate_limited` result means the task will wait for CodeRabbit's indicated recovery time. A `skipped` result is not completion; the task remains queued with a conservative retry. If the repository loses write access for the `GITHUB_TOKEN`, state updates and requests fail visibly in the workflow run.
 
