@@ -1,0 +1,47 @@
+name: CodeRabbit review scheduler
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft, closed, labeled]
+  issue_comment:
+    types: [created]
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: read
+
+concurrency:
+  group: coderabbit-review-scheduler-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  reconcile-and-dispatch:
+    if: >-
+      (github.event_name != 'issue_comment' ||
+      (github.event.issue.pull_request != null &&
+      (github.event.comment.body == '/coderabbit-review' || github.event.comment.body == '@coderabbitai review'))) &&
+      (github.event_name != 'pull_request_target' || github.event.action != 'labeled' || github.event.label.name == 'review-ready')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out trusted default branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Test scheduler state transitions
+        run: node --test scripts/coderabbit-review-scheduler.test.mjs
+
+      - name: Run queue reconciliation and dispatcher
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CODERABBIT_MAX_REVIEWS: ${{ vars.CODERABBIT_MAX_REVIEWS || '2' }}
+          CODERABBIT_WINDOW_SECONDS: ${{ vars.CODERABBIT_WINDOW_SECONDS || '3600' }}
+          CODERABBIT_SAFETY_SECONDS: ${{ vars.CODERABBIT_SAFETY_SECONDS || '60' }}
+          CODERABBIT_DISPATCH_GRACE_SECONDS: ${{ vars.CODERABBIT_DISPATCH_GRACE_SECONDS || '300' }}
+        run: node scripts/coderabbit-review-scheduler.mjs
