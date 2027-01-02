@@ -341,22 +341,14 @@ int tc_init_in(struct __sk_buff *ctx) {
     // complete ingress learning safely.
     if ((iphdr->tos & ONCACHE_MISS_MASK) != ONCACHE_MISS_MASK &&
         !bpf_map_lookup_elem(&egressip_cache, &iphdr->saddr)) goto out;
-    ///////////////////////// Header/ifindex Learning ////////////////////
+    ///////////////////////// Endpoint validation //////////////////////
     struct oncache_ingress_v1* ingressinfo_ = bpf_map_lookup_elem(&ingress_cache, &iphdr->daddr);
-    struct oncache_policy_lock_v1 *ingress_lock = oncache_policy_lock_lookup();
     if (!ingressinfo_) {
         oncache_stat_inc(ONCACHE_STAT_INIT_IN_ENDPOINT_MISS);
         goto out;
     }
-    if (!ingress_lock) goto out;
-    // Serialize MAC learning with masq/restore snapshots.
-    bpf_spin_lock(&ingress_lock->lock);
-    if (maccmp(ingressinfo_->dst_mac, eth->h_dest, ETH_ALEN) ||
-        maccmp(ingressinfo_->src_mac, eth->h_source, ETH_ALEN)) {
-        __builtin_memcpy(ingressinfo_->dst_mac, eth->h_dest, ETH_ALEN);
-        __builtin_memcpy(ingressinfo_->src_mac, eth->h_source, ETH_ALEN);
-    }
-    bpf_spin_unlock(&ingress_lock->lock);
+    // The control plane seeds endpoint MACs from resolved links. Packet-supplied
+    // MACs are untrusted and must not replace that identity in the cache.
 
 #ifdef ENABLENP
     ///////////////////////// Policy Learning /////////////////////////

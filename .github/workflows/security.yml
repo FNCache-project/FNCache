@@ -1,0 +1,91 @@
+name: FNCache security checks
+
+on:
+  pull_request:
+  push:
+    branches:
+      - master
+  schedule:
+    - cron: "23 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    name: govulncheck (informational)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
+
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Install govulncheck
+        run: |
+          set -euo pipefail
+          go mod download
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+      - name: Scan Go code for known vulnerabilities
+        id: govulncheck
+        run: |
+          set -euo pipefail
+          scanner="$(go env GOPATH)/bin/govulncheck"
+          output_file="${RUNNER_TEMP}/govulncheck.txt"
+          if "${scanner}" ./... > "${output_file}" 2>&1; then
+            cat "${output_file}"
+            {
+              echo "### govulncheck (informational)"
+              echo "No known vulnerabilities were reported."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          else
+            scan_status=$?
+            cat "${output_file}"
+            if [[ "${scan_status}" -ne 3 ]]; then
+              exit "${scan_status}"
+            fi
+            echo "::warning::govulncheck found known vulnerabilities; see the scan output below."
+            {
+              echo "### govulncheck (informational)"
+              echo "Known vulnerabilities were reported. This scan is informational and is not part of CI Gate. See the step output for affected packages and call traces."
+            } >> "${GITHUB_STEP_SUMMARY}"
+          fi
+
+  dependency-review:
+    name: Dependency review (informational, same-repo PRs)
+    # GitHub's dependency-review API rejects comparisons against fork heads.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    continue-on-error: true
+    permissions:
+      contents: read
+      pull-requests: read
+
+    steps:
+      - name: Review dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: low
+          vulnerability-check: true
+          license-check: false
+          comment-summary-in-pr: never
+          warn-only: true
+

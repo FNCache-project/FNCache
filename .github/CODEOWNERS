@@ -6,6 +6,7 @@
 /bpf/ @areniya
 /tests/abi_layout.c @areniya
 /tests/bpf_behavior_test.c @areniya
+/tests/integration/ @areniya @Lcos-000
 /internal/datapath/ @areniya
 /internal/agent/ @areniya
 /internal/controlplane/ @areniya
@@ -22,6 +23,7 @@
 /cmd/oncache-agent/ @Lcos-000
 /charts/oncache/ @Lcos-000
 /.github/workflows/release-image.yml @Lcos-000
+/.github/workflows/m2-integration.yml @areniya @Lcos-000
 
 /internal/observability/ @Abtiotm
 /internal/server/ @Abtiotm

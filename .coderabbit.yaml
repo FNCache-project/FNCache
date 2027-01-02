@@ -1,8 +1,8 @@
 # 简单使用方式：
 # 1. 确认 GitHub 仓库已安装并启用 CodeRabbit App。
 # 2. 将本文件提交到目标分支或 PR 分支。
-# 3. 本配置不会自动审核 PR；在 PR 评论中输入 @coderabbitai review 手动触发。
-# 4. 后续 push 不会自动重新审核，需要再次输入 @coderabbitai review。
+# 3. 原生自动审查保持关闭；只有调度器添加 review-ready label 时才启动一次审查。
+# 4. Push 不会自动重新入队；Maintainer 可在 PR 评论中输入 /coderabbit-review 请求一次重新审查。
 # 5. 在 PR 评论中输入 @coderabbitai configuration，可查看最终生效配置。
 
 # CodeRabbit 评论语言。
@@ -30,11 +30,11 @@ reviews:
   enable_prompt_for_ai_agents: false
 
   auto_review:
-    # 只有显式执行 @coderabbitai review 才启动审核。
+    # 只有调度器添加 review-ready label 才启动审核。
     enabled: false
     auto_incremental_review: false
     drafts: false
-    labels: []
+    labels: ["review-ready"]
     description_keyword: ""
 
   path_filters:
