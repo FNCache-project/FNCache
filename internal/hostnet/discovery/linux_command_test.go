@@ -7,18 +7,66 @@ import (
 )
 
 func TestLinuxCommandParsers(t *testing.T) {
-	output := []byte("bpf_map_lookup_elem bpf_spin_unlock direct_action")
-	if !hasHelper(output, "bpf_map_lookup_elem") || hasHelper(output, "bpf_map_update_elem") || !hasDirectAction(output) {
-		t.Fatal("helper or direct-action parser returned an unexpected result")
-	}
-	if !hasDirectAction([]byte("CONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is available")) {
-		t.Fatal("kernel TC capability was not recognized as direct-action support")
-	}
-	if !hasDirectAction([]byte("skipping kernel config, can't open file: No such file or directory\neBPF program_type sched_cls is available")) {
-		t.Fatal("sched_cls capability was rejected when kernel config was unavailable")
+	output := []byte("bpf_map_lookup_elem bpf_spin_unlock")
+	if !hasHelper(output, "bpf_map_lookup_elem") || hasHelper(output, "bpf_map_update_elem") {
+		t.Fatal("helper parser returned an unexpected result")
 	}
 	if !validRouteOutput([]byte(`[{"dst":"default"}]`)) || validRouteOutput([]byte("[]")) {
 		t.Fatal("route parser returned an unexpected result")
+	}
+}
+
+func TestHasDirectAction(t *testing.T) {
+	tests := []struct {
+		name   string
+		output string
+		want   bool
+	}{
+		{
+			name:   "built-in classifier and actions",
+			output: "CONFIG_NET_CLS_BPF is set to y\nCONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is available",
+			want:   true,
+		},
+		{
+			name:   "module classifier and built-in actions",
+			output: "CONFIG_NET_CLS_BPF is set to m\nCONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is available",
+			want:   true,
+		},
+		{
+			name:   "sched cls alone",
+			output: "eBPF program_type sched_cls is available",
+		},
+		{
+			name:   "actions config without classifier",
+			output: "CONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is available",
+		},
+		{
+			name:   "classifier without actions config",
+			output: "CONFIG_NET_CLS_BPF is set to y\neBPF program_type sched_cls is available",
+		},
+		{
+			name:   "act bpf module without cls bpf classifier",
+			output: "CONFIG_NET_ACT_BPF is set to m\nCONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is available",
+		},
+		{
+			name:   "classifier disabled",
+			output: "# CONFIG_NET_CLS_BPF is not set\nCONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is available",
+		},
+		{
+			name:   "kernel config unavailable",
+			output: "skipping kernel config, can't open file: No such file or directory\neBPF program_type sched_cls is available",
+		},
+		{
+			name:   "sched cls unavailable",
+			output: "CONFIG_NET_CLS_BPF is set to y\nCONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is NOT available",
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := hasDirectAction([]byte(test.output)); got != test.want {
+				t.Fatalf("hasDirectAction() = %v, want %v", got, test.want)
+			}
+		})
 	}
 }
 

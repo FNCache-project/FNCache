@@ -34,16 +34,26 @@ func hasHelper(output []byte, helper string) bool {
 	return false
 }
 
+func hasKernelConfig(output []byte, name string, values ...string) bool {
+	for _, line := range strings.Split(strings.ToLower(string(output)), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) != 5 || fields[0] != strings.ToLower(name) || fields[1] != "is" || fields[2] != "set" || fields[3] != "to" {
+			continue
+		}
+		for _, value := range values {
+			if fields[4] == strings.ToLower(value) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasDirectAction(output []byte) bool {
 	text := strings.ToLower(string(output))
-	if strings.Contains(text, "direct_action") || strings.Contains(text, "direct-action") {
-		return true
-	}
-	if strings.Contains(text, "ebpf program_type sched_cls is available") {
-		return true
-	}
-	return strings.Contains(text, "config_net_cls_act is set to y") &&
-		strings.Contains(text, "sched_cls")
+	return strings.Contains(text, "ebpf program_type sched_cls is available") &&
+		hasKernelConfig(output, "CONFIG_NET_CLS_BPF", "y", "m") &&
+		hasKernelConfig(output, "CONFIG_NET_CLS_ACT", "y")
 }
 
 func validRouteOutput(output []byte) bool {

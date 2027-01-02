@@ -84,9 +84,30 @@ func (p *LinuxProbe) checkHelpers(ctx context.Context) []ProbeCheck {
 	directAction := ProbeResult{Supported: hasDirectAction(output), Required: true, ReasonCode: "TC_DIRECT_ACTION_UNSUPPORTED"}
 	if directAction.Supported {
 		directAction.ReasonCode = ""
+	} else {
+		directAction.Detail = directActionFailureDetail(output)
 	}
 	checks = append(checks, ProbeCheck{Name: "tc/direct-action", ProbeResult: directAction})
 	return checks
+}
+
+func directActionFailureDetail(output []byte) string {
+	text := strings.ToLower(string(output))
+	missing := make([]string, 0, 3)
+	if !strings.Contains(text, "ebpf program_type sched_cls is available") {
+		missing = append(missing, "eBPF program_type sched_cls is not reported as available")
+	}
+	if strings.Contains(text, "skipping kernel config") {
+		missing = append(missing, "bpftool could not read kernel configuration")
+	} else {
+		if !hasKernelConfig(output, "CONFIG_NET_CLS_BPF", "y", "m") {
+			missing = append(missing, "CONFIG_NET_CLS_BPF is disabled or not reported as y/m")
+		}
+		if !hasKernelConfig(output, "CONFIG_NET_CLS_ACT", "y") {
+			missing = append(missing, "CONFIG_NET_CLS_ACT is disabled or not reported as y")
+		}
+	}
+	return "TC direct-action unsupported: " + strings.Join(missing, "; ")
 }
 
 func helperChecks(reason, detail string, retryable, supported bool) []ProbeCheck {
