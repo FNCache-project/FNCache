@@ -194,7 +194,17 @@ func (p *LinuxProbe) checkExternalConflicts(ctx context.Context, req PreflightRe
 	for name, id := range evidence.MapPins {
 		mapPins[filepath.Join(req.PinRoot, "maps", name)] = id
 	}
-	if hasFixedTCConflictWithOwnership(tc, evidence.TCFilters) || hasForeignPinnedObject(programs, req.PinRoot, programPins) || hasForeignPinnedObject(maps, req.PinRoot, mapPins) || hasReservedTOSConflict(netfilter, req.MarkerChain, req.MarkerComment) {
+	programConflict, err := hasForeignPinnedObject(programs, req.PinRoot, programPins)
+	if err != nil {
+		result.Detail = fmt.Sprintf("bpftool program scan failed: %v", err)
+		return ProbeCheck{Name: "external/conflicts", ProbeResult: result}
+	}
+	mapConflict, err := hasForeignPinnedObject(maps, req.PinRoot, mapPins)
+	if err != nil {
+		result.Detail = fmt.Sprintf("bpftool map scan failed: %v", err)
+		return ProbeCheck{Name: "external/conflicts", ProbeResult: result}
+	}
+	if hasFixedTCConflictWithOwnership(tc, evidence.TCFilters) || programConflict || mapConflict || hasReservedTOSConflict(netfilter, req.MarkerChain, req.MarkerComment) {
 		result.ReasonCode, result.Retryable = "EXTERNAL_OBJECT_CONFLICT", false
 		result.Detail = "an external object uses an ONCache identity or reserved TOS mask"
 		return ProbeCheck{Name: "external/conflicts", ProbeResult: result}

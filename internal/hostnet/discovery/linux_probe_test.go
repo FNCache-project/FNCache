@@ -245,6 +245,57 @@ func TestLinuxProbeAcceptsOwnedObjectsOnRestart(t *testing.T) {
 	}
 }
 
+func TestLinuxProbeRejectsInvalidBPFToolOutput(t *testing.T) {
+	tests := []struct {
+		name           string
+		invalidCommand string
+	}{
+		{name: "program output", invalidCommand: "prog"},
+		{name: "map output", invalidCommand: "map"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
+				if name == "bpftool" && hasArg(args, "-f") {
+					if hasArg(args, "prog") {
+						if test.invalidCommand == "prog" {
+							return []byte(`{"truncated":`), nil
+						}
+						return []byte(`[]`), nil
+					}
+					if hasArg(args, "map") {
+						if test.invalidCommand == "map" {
+							return []byte(`{"truncated":`), nil
+						}
+						return []byte(`[]`), nil
+					}
+				}
+				return fakeCommandRunner(ctx, name, args...)
+			}
+			probe, request, _, cleanup := probeFixtureWithRunner(t, true, true, true, runner)
+			defer cleanup()
+
+			snapshot, err := probe.Probe(context.Background(), request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, check := range snapshot.Checks {
+				if check.Name != "external/conflicts" {
+					continue
+				}
+				if check.Supported || check.ReasonCode != "EXTERNAL_OBJECT_SCAN_FAILED" || !check.Retryable {
+					t.Fatalf("invalid bpftool JSON was not reported as a retryable scan failure: %+v", check)
+				}
+				if check.Detail == "" {
+					t.Fatal("invalid bpftool JSON scan failure did not include detail")
+				}
+				return
+			}
+			t.Fatal("external conflict check was not reported")
+		})
+	}
+}
+
 func TestLinuxProbeRejectsForeignObjectAlongsideOwnedState(t *testing.T) {
 	runner := func(ctx context.Context, name string, args ...string) ([]byte, error) {
 		if name == "bpftool" {
@@ -497,6 +548,9 @@ func probeFixtureWithRunner(t *testing.T, mount, btf, cri bool, runner discovery
 func fakeCommandRunner(_ context.Context, name string, args ...string) ([]byte, error) {
 	switch name {
 	case "bpftool":
+		if hasArg(args, "prog") || hasArg(args, "map") {
+			return []byte(`[]`), nil
+		}
 		return []byte("bpf_map_lookup_elem bpf_map_update_elem bpf_get_hash_recalc bpf_redirect bpf_skb_adjust_room bpf_skb_load_bytes bpf_skb_store_bytes bpf_l3_csum_replace bpf_spin_lock bpf_spin_unlock direct_action"), nil
 	case "tc":
 		for _, arg := range args {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -414,53 +415,65 @@ func isOwnedTCFilter(pref uint32, prefOK bool, handle uint32, handleOK bool, nam
 	return false
 }
 
-func hasPinnedObject(output []byte, pinRoot string) bool {
-	if pinRoot == "" {
-		return false
-	}
-	root := filepath.Clean(pinRoot)
-	text := string(output)
-	return strings.Contains(text, `"`+root+`"`) ||
-		strings.Contains(text, `"`+root+string(filepath.Separator))
-}
-
 type bpftoolObjectJSON struct {
-	ID     uint32          `json:"id"`
+	ID     *uint32         `json:"id"`
 	Pinned json.RawMessage `json:"pinned"`
 }
 
-func hasForeignPinnedObject(output []byte, pinRoot string, owned map[string]uint32) bool {
+func hasForeignPinnedObject(output []byte, pinRoot string, owned map[string]uint32) (bool, error) {
 	var objects []bpftoolObjectJSON
 	if err := json.Unmarshal(bytes.TrimSpace(output), &objects); err != nil {
-		return hasPinnedObject(output, pinRoot)
+		return false, fmt.Errorf("decode bpftool JSON: %w", err)
+	}
+	if objects == nil {
+		return false, fmt.Errorf("bpftool JSON must be an array")
 	}
 	root := filepath.Clean(pinRoot)
-	for _, object := range objects {
-		for _, path := range pinnedPaths(object.Pinned) {
+	for index, object := range objects {
+		if object.ID == nil || *object.ID == 0 {
+			return false, fmt.Errorf("bpftool object %d has missing or zero id", index)
+		}
+		paths, err := pinnedPaths(object.Pinned)
+		if err != nil {
+			return false, fmt.Errorf("bpftool object %d has invalid pinned paths: %w", index, err)
+		}
+		for _, path := range paths {
 			clean := filepath.Clean(path)
 			if clean != root && !strings.HasPrefix(clean, root+string(filepath.Separator)) {
 				continue
 			}
 			expectedID, ok := owned[clean]
-			if !ok || expectedID != object.ID {
-				return true
+			if !ok || expectedID != *object.ID {
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
-func pinnedPaths(raw json.RawMessage) []string {
-	if len(raw) == 0 || string(raw) == "null" {
-		return nil
+func pinnedPaths(raw json.RawMessage) ([]string, error) {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return nil, nil
 	}
 	var paths []string
-	if json.Unmarshal(raw, &paths) == nil {
-		return paths
+	if raw[0] == '[' {
+		if err := json.Unmarshal(raw, &paths); err != nil {
+			return nil, fmt.Errorf("expected array of strings: %w", err)
+		}
+		for index, path := range paths {
+			if path == "" {
+				return nil, fmt.Errorf("path %d is empty", index)
+			}
+		}
+		return paths, nil
 	}
 	var path string
-	if json.Unmarshal(raw, &path) == nil && path != "" {
-		return []string{path}
+	if err := json.Unmarshal(raw, &path); err != nil {
+		return nil, fmt.Errorf("expected string or array of strings: %w", err)
 	}
-	return nil
+	if path == "" {
+		return nil, fmt.Errorf("path is empty")
+	}
+	return []string{path}, nil
 }
