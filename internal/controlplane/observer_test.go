@@ -141,7 +141,11 @@ func TestObserverDiscoverStopsSafelyWhenUnsupported(t *testing.T) {
 
 func TestObserverScanMergesReadSideState(t *testing.T) {
 	pins := &fakePins{actual: reconcile.ActualState{Maps: map[string]reconcile.MapState{"control_map": {ID: 7}}}}
-	tc := &fakeTC{actual: reconcile.ActualState{Attachments: []reconcile.AttachmentState{{Handle: 0x100}}}}
+	scanLink := endpoint.LinkIdentity{NetNSInode: 42, IfIndex: 10}
+	tc := &fakeTC{actual: reconcile.ActualState{
+		Attachments: []reconcile.AttachmentState{{Handle: 0x100}},
+		TCLinkScans: []reconcile.TCLinkScanResult{{Link: scanLink, Status: reconcile.TCLinkScanComplete}},
+	}}
 	rules := &fakeRules{state: reconcile.RuleState{Present: true, Fingerprint: "rule-fp"}}
 	sources := testSources(&fakePreflight{report: discovery.CapabilityReport{Supported: true}}, &fakeFlannel{config: testFlannelConfig()}, &fakeEndpoints{})
 	sources.Pins, sources.TC, sources.Rules = pins, tc, rules
@@ -152,7 +156,8 @@ func TestObserverScanMergesReadSideState(t *testing.T) {
 	}
 	actual, err := observer.Scan(context.Background())
 	if err != nil || actual.Maps["control_map"].ID != 7 || len(actual.Attachments) != 1 ||
-		actual.Attachments[0].Handle != 0x100 || actual.FlannelRule.Fingerprint != "rule-fp" {
+		actual.Attachments[0].Handle != 0x100 || actual.FlannelRule.Fingerprint != "rule-fp" ||
+		len(actual.TCLinkScans) != 1 || !reflect.DeepEqual(actual.TCLinkScans[0].Link, scanLink) || actual.TCLinkScans[0].Status != reconcile.TCLinkScanComplete {
 		t.Fatalf("unexpected actual state: actual=%+v err=%v", actual, err)
 	}
 	if !reflect.DeepEqual(tc.links, input.TCLinks) {

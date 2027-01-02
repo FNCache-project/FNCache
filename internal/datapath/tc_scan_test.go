@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/cat-cc-Lcos/FNCache/internal/endpoint"
+	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
+	"github.com/vishvananda/netlink"
 )
 
 type scanTCBackend struct {
@@ -54,7 +56,8 @@ func TestTCScannerCollectsAttachmentsAndConflicts(t *testing.T) {
 	}
 	scanner.now = func() time.Time { return time.Unix(10, 0).UTC() }
 	actual, err := scanner.Scan(context.Background(), []endpoint.LinkIdentity{link, link})
-	if err != nil || len(actual.Attachments) != 2 || len(actual.Conflicts) != 1 || actual.ScannedAt.Unix() != 10 {
+	if err != nil || len(actual.Attachments) != 2 || len(actual.Conflicts) != 1 || actual.ScannedAt.Unix() != 10 ||
+		len(actual.TCLinkScans) != 1 || actual.TCLinkScans[0].Status != reconcile.TCLinkScanComplete {
 		t.Fatalf("unexpected TC scan: actual=%+v err=%v", actual, err)
 	}
 	if actual.Conflicts[0].Identity != "7/42/ingress/2000/9" {
@@ -118,8 +121,25 @@ func TestTCScannerTreatsMissingNetNSAsMissing(t *testing.T) {
 	}
 	link := endpoint.LinkIdentity{IfIndex: 7, NetNSInode: 42, NetNSPath: t.TempDir() + "/missing-netns"}
 	actual, err := scanner.Scan(context.Background(), []endpoint.LinkIdentity{link})
-	if err != nil || len(actual.Attachments) != 0 || len(actual.Conflicts) != 0 {
+	if err != nil || len(actual.Attachments) != 0 || len(actual.Conflicts) != 0 || len(actual.TCLinkScans) != 1 ||
+		actual.TCLinkScans[0].Status != reconcile.TCLinkScanUnresolved {
 		t.Fatalf("missing netns was not treated as missing: actual=%+v err=%v", actual, err)
+	}
+}
+
+func TestTCScannerConfirmsMissingLinkSeparatelyFromUnresolvedNetNS(t *testing.T) {
+	manager, err := NewTCManager(&scanTCBackend{err: netlink.LinkNotFoundError{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scanner, err := NewTCScanner(manager)
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := endpoint.LinkIdentity{IfIndex: 7, NetNSInode: 42}
+	actual, err := scanner.Scan(context.Background(), []endpoint.LinkIdentity{link})
+	if err != nil || len(actual.TCLinkScans) != 1 || actual.TCLinkScans[0].Status != reconcile.TCLinkScanMissing {
+		t.Fatalf("missing link was not confirmed separately: actual=%+v err=%v", actual, err)
 	}
 }
 

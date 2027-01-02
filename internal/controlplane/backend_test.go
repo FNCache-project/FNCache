@@ -7,6 +7,7 @@ import (
 	"os"
 	"testing"
 
+	"github.com/cat-cc-Lcos/FNCache/internal/datapath"
 	"github.com/cat-cc-Lcos/FNCache/internal/endpoint"
 	"github.com/cat-cc-Lcos/FNCache/internal/reconcile"
 )
@@ -539,6 +540,50 @@ func TestFirstPassBackendCleansRemovedAndReplacedOwnedEndpoints(t *testing.T) {
 				t.Fatalf("unexpected cleanup calls: calls=%d uids=%v", remover.calls, remover.uids)
 			}
 		})
+	}
+}
+
+func TestFirstPassBackendDefersUnscannedOwnedAttachmentWithoutCommitting(t *testing.T) {
+	baseDesired := publishTestDesired()
+	actual := publishTestActual(baseDesired)
+	desired := baseDesired
+	desired.LocalEndpoints = map[string]endpoint.Endpoint{}
+	actual.Attachments = append([]reconcile.AttachmentState(nil), actual.Attachments[:2]...)
+	owned := reconcile.AttachmentState{
+		Link: endpoint.LinkIdentity{NetNSInode: 42, IfIndex: 30}, Hook: string(datapath.HookIngress), Program: "tc_init_in",
+		Priority: datapath.FixedTCPriority, Handle: 0x201, ProgramID: 12, DirectAction: true,
+	}
+	events := []string{}
+	store := &fakeOwnershipCommitter{events: &events, state: reconcile.OwnershipState{
+		SchemaVersion: 1, InstallationID: "install-a", NodeUID: "node-a", ELFBuildID: "sha256:build", ABI: reconcile.BPFABIVersion,
+		Programs: map[string]reconcile.ProgramState{"tc_init_in": {ID: 12}}, Attachments: []reconcile.AttachmentState{owned},
+	}}
+	publisher, err := NewPublisher(store, &fakeControlPublisher{events: &events}, publishTestConfig())
+	if err != nil {
+		t.Fatal(err)
+	}
+	collection := &backendCollection{}
+	remover := &backendRemover{}
+	backend, err := NewFirstPassBackend(FirstPassBackendConfig{
+		Observer: &backendObserver{desired: desired, actual: actual}, Control: &backendControl{},
+		Collection: collection, Marker: &backendMarker{}, Base: &backendEnsurer{}, Endpoint: &backendEnsurer{}, Maps: &backendEnsurer{},
+		Ownership: store, Remover: remover, Publisher: publisher,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coordinator, err := reconcile.NewCoordinator(backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := coordinator.FullReconcile(context.Background())
+	var classified *reconcile.ClassifiedError
+	if !errors.As(err, &classified) || classified.Class() != reconcile.ErrorRetryable ||
+		classified.ReasonCode() != reconcile.ReasonEndpointNotReady || result.State != reconcile.AgentDisabled {
+		t.Fatalf("unscanned attachment was not deferred safely: result=%+v err=%v", result, err)
+	}
+	if collection.calls != 0 || remover.calls != 0 || len(events) != 0 || len(store.state.Attachments) != 1 {
+		t.Fatalf("deferred cleanup mutated or committed ownership: collection=%d remover=%d events=%v state=%+v", collection.calls, remover.calls, events, store.state)
 	}
 }
 
