@@ -1,6 +1,8 @@
 # Existing repository content
 /AGENTS.md
-/docs/
+/docs/*
+!/docs/runbooks/
+!/docs/runbooks/**
 
 # opencode
 .opencode/

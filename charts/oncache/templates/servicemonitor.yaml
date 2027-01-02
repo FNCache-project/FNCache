@@ -24,10 +24,15 @@ spec:
       interval: {{ .Values.metrics.serviceMonitor.interval | quote }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout | quote }}
       honorLabels: {{ .Values.metrics.serviceMonitor.honorLabels }}
-      {{- with .Values.metrics.serviceMonitor.relabelings }}
       relabelings:
+      {{- with .Values.metrics.serviceMonitor.relabelings }}
         {{- toYaml . | nindent 8 }}
       {{- end }}
+        - sourceLabels:
+            - __meta_kubernetes_pod_node_name
+          targetLabel: node
+        - targetLabel: cluster
+          replacement: {{ default .Release.Name .Values.monitoring.clusterName | quote }}
       {{- with .Values.metrics.serviceMonitor.metricRelabelings }}
       metricRelabelings:
         {{- toYaml . | nindent 8 }}

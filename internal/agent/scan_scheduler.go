@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	"github.com/cat-cc-Lcos/FNCache/internal/observability"
 )
 
 type ScanLevel uint8
@@ -23,6 +25,9 @@ type ScanResult struct {
 	DatapathObserved   bool
 	DatapathReady      bool
 	DatapathGeneration uint64
+	DatapathDrift      bool
+	DriftReason        string
+	MapStatuses        map[string]observability.MapStatus
 	Critical           bool
 	InvalidateEpoch    bool
 	Reason             string

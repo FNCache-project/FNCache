@@ -183,8 +183,26 @@ func (r *DynamicRuntime) transition(ctx context.Context, to reconcile.AgentState
 	return nil
 }
 
-func reconcileEventLogger(logger observability.EventLogger) reconcile.EventHandler {
+type reconcileRecorder interface {
+	RecordReconcile(kind, result, class string, duration time.Duration)
+}
+
+func reconcileEventLogger(logger observability.EventLogger, recorders ...reconcileRecorder) reconcile.EventHandler {
 	return func(ctx context.Context, event reconcile.ReconcileEvent) {
+		var recorder reconcileRecorder
+		if len(recorders) != 0 {
+			recorder = recorders[0]
+		}
+		switch event.Message {
+		case "reconcile completed":
+			if recorder != nil {
+				recorder.RecordReconcile(string(event.Kind), "success", "Success", event.Duration)
+			}
+		case "reconcile failed":
+			if recorder != nil {
+				recorder.RecordReconcile(string(event.Kind), "error", event.Class, event.Duration)
+			}
+		}
 		if logger == nil {
 			return
 		}

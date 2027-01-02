@@ -29,39 +29,42 @@ import (
 )
 
 type DynamicRuntime struct {
-	config         config.AgentConfiguration
-	snapshots      *observability.SnapshotStore
-	store          *kubernetes.SnapshotStore
-	source         *kubernetes.InformerSource
-	bootstrap      *KubeBootstrap
-	resync         *kubernetes.ResyncScheduler
-	queue          *queue.Queue
-	barrier        *reconcile.CoordinationBarrier
-	lifecycle      *reconcile.AgentStateMachine
-	healthEpoch    *HealthEpoch
-	factory        datapathComponentFactory
-	logger         observability.EventLogger
-	components     *datapathComponents
-	observer       *DynamicObserver
-	worker         *queue.Worker
-	workerFailures chan error
-	heartbeat      *HeartbeatRefresher
-	apiHealth      *APIHealthMonitor
-	flannelHealth  *FlannelHealthMonitor
-	markerHealth   *MarkerHealthMonitor
-	scanScheduler  *ScanScheduler
-	statsCollector *datapath.StatsCollector
+	config             config.AgentConfiguration
+	snapshots          *observability.SnapshotStore
+	store              *kubernetes.SnapshotStore
+	source             *kubernetes.InformerSource
+	bootstrap          *KubeBootstrap
+	resync             *kubernetes.ResyncScheduler
+	queue              *queue.Queue
+	barrier            *reconcile.CoordinationBarrier
+	lifecycle          *reconcile.AgentStateMachine
+	healthEpoch        *HealthEpoch
+	factory            datapathComponentFactory
+	logger             observability.EventLogger
+	components         *datapathComponents
+	observer           *DynamicObserver
+	worker             *queue.Worker
+	workerFailures     chan error
+	heartbeat          *HeartbeatRefresher
+	apiHealth          *APIHealthMonitor
+	flannelHealth      *FlannelHealthMonitor
+	markerHealth       *MarkerHealthMonitor
+	scanScheduler      *ScanScheduler
+	statsCollector     *datapath.StatsCollector
+	operationalMetrics *observability.OperationalMetrics
 
-	statusMu               sync.RWMutex
-	statusPublishMu        sync.Mutex
-	healthEventMu          sync.RWMutex
-	healthEvents           *healthEventDispatcher
-	lastStatus             observability.Snapshot
-	hasStatus              bool
-	datapathReady          bool
-	datapathGeneration     uint64
-	lastDatapathGeneration uint64
-	datapathReason         string
+	statusMu                 sync.RWMutex
+	statusPublishMu          sync.Mutex
+	healthEventMu            sync.RWMutex
+	healthEvents             *healthEventDispatcher
+	lastStatus               observability.Snapshot
+	hasStatus                bool
+	datapathReady            bool
+	datapathGeneration       uint64
+	lastDatapathGeneration   uint64
+	datapathReason           string
+	operationalFailures      map[string]time.Time
+	failureRecordedDuringRun bool
 }
 
 var ErrKubernetesSnapshotNotReady = errors.New("kubernetes snapshot is not ready")
@@ -133,6 +136,20 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 		}
 		statsCollector = collector
 	}
+	operationalMetrics := observability.NewOperationalMetrics()
+	operationalMetrics.SetIntentionallyDisabled(!cfg.Features.Enabled)
+	operationalMetrics.SetCountersEnabled(cfg.Observability.DatapathCounters.Enabled)
+	persistedFailures, loadFailureErr := loadOperationalFailures(cfg.StateDir, cfg.InstallationID, time.Now())
+	if loadFailureErr == nil {
+		for reason, occurredAt := range persistedFailures {
+			operationalMetrics.RecordOperationalFailure(reason, occurredAt)
+		}
+	} else {
+		logEvent(context.Background(), logger, observability.Event{
+			Level: slog.LevelWarn, Message: "operational failure marker load failed",
+			Attrs: []any{"kind", "Agent", "reason", "OPERATIONAL_FAILURE_STATE_READ_FAILED", "error", loadFailureErr.Error()},
+		})
+	}
 	store := kubernetes.NewSnapshotStore()
 	interval := time.Duration(cfg.Kube.ResyncInterval)
 	source, err := kubernetes.NewInformerSourceWithOptions(client, store, kubernetes.InformerOptions{
@@ -175,7 +192,7 @@ func newDynamicRuntimeWithFactoryAndLogger(cfg config.AgentConfiguration, client
 			observability.HeartbeatFresh: false,
 		},
 	})
-	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, workerFailures: make(chan error, 1)}, nil
+	return &DynamicRuntime{config: cfg, snapshots: snapshots, store: store, source: source, bootstrap: bootstrap, resync: resync, queue: target, barrier: reconcile.NewCoordinationBarrier(), lifecycle: reconcile.NewAgentStateMachine(), healthEpoch: NewHealthEpoch(), factory: factory, logger: logger, apiHealth: apiHealth, statsCollector: statsCollector, operationalMetrics: operationalMetrics, operationalFailures: persistedFailures, workerFailures: make(chan error, 1)}, nil
 }
 
 // Run starts the dynamic runtime and blocks until it stops or fails.
@@ -188,6 +205,9 @@ func (r *DynamicRuntime) Run(ctx context.Context) (runErr error) {
 		Attrs: []any{"kind", "Agent", "reason", "STARTUP", "class", "Lifecycle"},
 	})
 	defer func() {
+		if runErr != nil {
+			r.ensureOperationalFailureRecorded()
+		}
 		level := slog.LevelInfo
 		message := "runtime stopped"
 		reason := "SHUTDOWN"
@@ -449,6 +469,7 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 				if heartbeatErr == nil {
 					heartbeatErr = fmt.Errorf("heartbeat refresher stopped unexpectedly")
 				}
+				r.recordOperationalFailure("HEARTBEAT_STALE")
 				result.failureErr = heartbeatErr
 			}
 			r.Status(context.Background())
@@ -462,6 +483,7 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 				result.stoppingRequested = true
 				result.stopErr = r.transition(context.Background(), reconcile.AgentStopping)
 			} else {
+				r.recordOperationalFailure("AGENT_FAILURE")
 				r.setDatapathUnavailable(reconcile.ReasonLocalNodeMissing)
 				disableErr := r.disableFastPathForFailure()
 				result.fastPathDisabled = disableErr == nil
@@ -478,6 +500,11 @@ func (r *DynamicRuntime) waitForRuntimeStop(ctx context.Context, stopCh <-chan s
 			r.recordScanStatus(scanResult)
 			if scanResult.Critical || scanResult.InvalidateEpoch {
 				r.healthEpoch.Invalidate()
+				failureReason := "AGENT_FAILURE"
+				if scanResult.DatapathDrift {
+					failureReason = scanResult.DriftReason
+				}
+				r.recordOperationalFailure(failureReason)
 				r.Status(context.Background())
 				result.failureErr = scanResult.Err
 				if result.failureErr == nil {
@@ -592,7 +619,7 @@ func (r *DynamicRuntime) reconcileInitial(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("create initial reconciliation backend: %w", err)
 	}
-	coordinator, err := reconcile.NewCoordinator(backend, reconcileEventLogger(scopedLogger(r.logger, "reconcile", r.config.NodeName)))
+	coordinator, err := reconcile.NewCoordinator(backend, reconcileEventLogger(scopedLogger(r.logger, "reconcile", r.config.NodeName), r.operationalMetrics))
 	if err != nil {
 		return fmt.Errorf("create initial reconciliation coordinator: %w", err)
 	}
@@ -673,10 +700,17 @@ func (r *DynamicRuntime) State() KubeBootstrapState { return r.bootstrap.State()
 func (r *DynamicRuntime) AgentState() reconcile.AgentState { return r.lifecycle.State() }
 
 func (r *DynamicRuntime) ObservabilityCollectors() []prometheus.Collector {
-	if r == nil || r.statsCollector == nil {
+	if r == nil {
 		return nil
 	}
-	return []prometheus.Collector{r.statsCollector}
+	collectors := make([]prometheus.Collector, 0, 2)
+	if r.statsCollector != nil {
+		collectors = append(collectors, r.statsCollector)
+	}
+	if r.operationalMetrics != nil {
+		collectors = append(collectors, r.operationalMetrics)
+	}
+	return collectors
 }
 
 func (r *DynamicRuntime) flannelDiscoveryRequest() flannel.DiscoveryRequest {
@@ -838,7 +872,7 @@ func (r *DynamicRuntime) initializeDatapath(ctx context.Context) error {
 		return failure
 	}
 	worker, err := queue.NewWorkerWithBarrierAndLoggerAndGeneration(
-		r.queue, handler, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration,
+		r.queue, handler, r.barrier, scopedLogger(r.logger, "queue", r.config.NodeName), r.lastKnownGeneration, r.operationalMetrics,
 	)
 	if err != nil {
 		_ = components.Close()

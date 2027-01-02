@@ -1,0 +1,14 @@
+{{- if .Values.monitoring.prometheusRule.enabled }}
+{{- $namespace := default .Release.Namespace .Values.monitoring.prometheusRule.namespace }}
+{{- $baseLabels := include "oncache.labels" . | fromYaml }}
+{{- $labels := mergeOverwrite $baseLabels (.Values.monitoring.prometheusRule.labels | default dict) }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ printf "%s-rules" (include "oncache.fullname" .) | trunc 63 | trimSuffix "-" }}
+  namespace: {{ $namespace }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+spec:
+  {{- .Files.Get "files/observability/prometheus-rules.yaml" | nindent 2 }}
+{{- end }}

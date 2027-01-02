@@ -136,3 +136,15 @@ metrics:
       - namespaceSelector:
           matchLabels:
             kubernetes.io/metadata.name: monitoring
+
+monitoring:
+  # Set a globally unique name when one Prometheus queries multiple clusters.
+  clusterName: ""
+  dashboards:
+    enabled: false
+    labels:
+      grafana_dashboard: "1"
+  prometheusRule:
+    enabled: false
+    namespace: ""
+    labels: {}
