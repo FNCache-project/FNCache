@@ -73,11 +73,11 @@ func (p *LinuxProbe) checkHelpers(ctx context.Context) []ProbeCheck {
 	}
 	checks := make([]ProbeCheck, 0, len(requiredBPFHelpers)+1)
 	for _, helper := range requiredBPFHelpers {
-		result := ProbeResult{Supported: hasHelper(output, helper), Required: true, ReasonCode: "BPF_HELPER_MISSING"}
+		result := ProbeResult{Supported: hasHelper(output, "sched_cls", helper), Required: true, ReasonCode: "BPF_HELPER_MISSING"}
 		if result.Supported {
 			result.ReasonCode = ""
 		} else {
-			result.Detail = helper + " is not reported by bpftool"
+			result.Detail = helper + " is not reported for sched_cls by bpftool"
 		}
 		checks = append(checks, ProbeCheck{Name: "helper/" + helper, ProbeResult: result})
 	}

@@ -7,9 +7,21 @@ import (
 )
 
 func TestLinuxCommandParsers(t *testing.T) {
-	output := []byte("bpf_map_lookup_elem bpf_spin_unlock direct_action")
-	if !hasHelper(output, "bpf_map_lookup_elem") || hasHelper(output, "bpf_map_update_elem") || !hasDirectAction(output) {
+	output := []byte(`eBPF helpers supported for program type xdp:
+- bpf_redirect
+eBPF program_type sched_cls is available
+eBPF helpers supported for program type sched_cls:
+- bpf_map_lookup_elem
+- bpf_spin_unlock
+eBPF program_type cgroup_skb is available
+eBPF helpers supported for program type cgroup_skb:
+- bpf_redirect
+direct_action`)
+	if !hasHelper(output, "sched_cls", "bpf_map_lookup_elem") || hasHelper(output, "sched_cls", "bpf_redirect") || !hasDirectAction(output) {
 		t.Fatal("helper or direct-action parser returned an unexpected result")
+	}
+	if hasHelper([]byte("eBPF helpers supported for program type xdp:\n- bpf_redirect"), "sched_cls", "bpf_redirect") {
+		t.Fatal("helper parser accepted a missing sched_cls section")
 	}
 	if !hasDirectAction([]byte("CONFIG_NET_CLS_ACT is set to y\neBPF program_type sched_cls is available")) {
 		t.Fatal("kernel TC capability was not recognized as direct-action support")
